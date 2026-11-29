@@ -10,11 +10,16 @@ import java.io.File
 /** Owns the app-wide repository shared by the UI and the background download worker. */
 class PocketTacticsApplication : Application() {
     val repository: PuzzleRepository by lazy {
-        val dao = AppDatabase.getInstance(this).puzzleDao()
+        val database = AppDatabase.getInstance(this)
+        val dao = database.puzzleDao()
         PuzzleRepository(
             puzzleDao = dao,
             preferencesStore = PreferencesStore(this),
-            downloader = LichessDownloader(dao, archiveDir = File(noBackupFilesDir, "archive"))
+            downloader = LichessDownloader(
+                dao,
+                archiveDir = File(noBackupFilesDir, "archive"),
+                compactLog = database::checkpointWal
+            )
         )
     }
 }

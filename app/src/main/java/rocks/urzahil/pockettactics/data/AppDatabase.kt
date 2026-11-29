@@ -14,11 +14,23 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SolvedPuzzleEntity::class,
         RatingHistoryEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun puzzleDao(): PuzzleDao
+
+    /**
+     * Copies the write-ahead log into the database and truncates it. Best effort: a reader that
+     * is still open makes SQLite skip the truncation, which only leaves the file larger.
+     */
+    fun checkpointWal() {
+        try {
+            openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+        } catch (_: Exception) {
+            // Not worth failing an import over.
+        }
+    }
 
     companion object {
         @Volatile
@@ -58,7 +70,27 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        internal val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
+        /** Drops two indexes no query used, which every imported row had to update. */
+        internal val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP INDEX IF EXISTS `index_puzzles_popularity`")
+                db.execSQL("DROP INDEX IF EXISTS `index_puzzle_themes_puzzleId`")
+            }
+        }
+
+        internal val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+
+        /**
+         * Largest size the write-ahead log is cut back to after a checkpoint. An import writes
+         * gigabytes through it, and without a limit the file keeps its largest size on disk.
+         */
+        private const val WAL_SIZE_LIMIT_BYTES = 64L * 1024 * 1024
+
+        private val limitWalSize = object : RoomDatabase.Callback() {
+            override fun onOpen(db: SupportSQLiteDatabase) {
+                db.query("PRAGMA journal_size_limit = $WAL_SIZE_LIMIT_BYTES").close()
+            }
+        }
 
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -68,6 +100,7 @@ abstract class AppDatabase : RoomDatabase() {
                     "pocket_tactics.db"
                 )
                     .addMigrations(*ALL_MIGRATIONS)
+                    .addCallback(limitWalSize)
                     .fallbackToDestructiveMigration(dropAllTables = false)
                     .build()
                     .also { INSTANCE = it }

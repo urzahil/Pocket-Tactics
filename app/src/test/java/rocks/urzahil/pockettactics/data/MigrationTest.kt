@@ -9,6 +9,7 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -78,9 +79,8 @@ class MigrationTest {
 
     private fun assertDataKept(db: AppDatabase) = runBlocking {
         val dao = db.puzzleDao()
-        val stats = dao.observeStats().first()
-        assertEquals(1, stats.totalCount)
-        assertEquals(1, stats.solvedCount)
+        assertEquals(1, dao.countPuzzles())
+        assertEquals(1, dao.observeSolvedCount().first())
         assertEquals(1, dao.observeTotalSolvedHistoryCount().first())
 
         // Rows from before the migration belong to no import, so the next complete download
@@ -107,5 +107,34 @@ class MigrationTest {
     fun `migrates version 2 to the current version`() {
         createVersion(2)
         assertDataKept(openMigrated())
+    }
+
+    @Test
+    fun `migrates version 3 to the current version and drops the unused indexes`() {
+        createVersion(3)
+        val db = openMigrated()
+        assertDataKept(db)
+        db.openHelper.readableDatabase.query("SELECT name FROM sqlite_master WHERE type = 'index'").use { c ->
+            val names = buildList { while (c.moveToNext()) add(c.getString(0)) }
+            assertFalse("index_puzzles_popularity" in names)
+            assertFalse("index_puzzle_themes_puzzleId" in names)
+        }
+    }
+
+    @Test
+    fun `the checked-in schema for the current version matches the entities`() {
+        // A fresh database records the version and the identity hash Room computed from the entities.
+        context.deleteDatabase(dbName)
+        val db = openMigrated()
+        val version = db.openHelper.readableDatabase.version
+        val schemaDir = File(requireNotNull(System.getProperty("room.schemaDirectory")))
+        val exportedHash = JSONObject(
+            File(schemaDir, "${AppDatabase::class.java.name}/$version.json").readText()
+        ).getJSONObject("database").getString("identityHash")
+
+        db.openHelper.readableDatabase.query("SELECT identity_hash FROM room_master_table").use { c ->
+            c.moveToFirst()
+            assertEquals("app/schemas/.../$version.json is out of date", c.getString(0), exportedHash)
+        }
     }
 }

@@ -32,6 +32,7 @@ class LichessDownloaderTest {
     private val dao = FakePuzzleDao()
     private var now = 1_000L
     private var freeBytes = Long.MAX_VALUE
+    private var logCompactions = 0
 
     /** What the server answers next; once empty, it serves [archive] and honours Range requests. */
     private val script = ArrayDeque<(RecordedRequest) -> MockResponse>()
@@ -60,7 +61,8 @@ class LichessDownloaderTest {
         archiveUrl = server.url("/lichess_db_puzzle.csv.zst").toString(),
         clock = { now++ },
         retryDelayMs = { 0L },
-        freeSpace = { freeBytes }
+        freeSpace = { freeBytes },
+        compactLog = { logCompactions++ }
     )
 
     private fun zstd(text: String): ByteArray = ByteArrayOutputStream().also { out ->
@@ -126,6 +128,7 @@ class LichessDownloaderTest {
         assertTrue(progress.last().isImporting)
         assertEquals("PocketTactics-Android/1.0", server.takeRequest().getHeader("User-Agent"))
         assertTrue("the archive is deleted after the import", archiveDir.listFiles().isNullOrEmpty())
+        assertEquals("the write-ahead log is compacted once", 1, logCompactions)
     }
 
     @Test

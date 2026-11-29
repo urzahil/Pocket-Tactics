@@ -58,6 +58,13 @@ android {
       // The migration tests build old database versions from the exported schemas.
       val schemaDir = "$projectDir/schemas"
       all { it.systemProperty("room.schemaDirectory", schemaDir) }
+      // Show why a test failed, not just where, in CI's console log.
+      all {
+        it.testLogging {
+          events("failed")
+          exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        }
+      }
       // Robolectric downloads its android-all jars from Maven Central at test time, outside of
       // Gradle's repositories. Route it through the same mirror CI uses (see settings.gradle.kts).
       val mirror = System.getenv("MAVEN_CENTRAL_MIRROR")?.takeIf { it.isNotBlank() }
