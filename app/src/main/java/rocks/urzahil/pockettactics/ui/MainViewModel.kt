@@ -30,13 +30,19 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -104,7 +110,41 @@ class MainViewModel(
     private val _selectedDestination = MutableStateFlow(AppDestination.PLAY)
     val selectedDestination: StateFlow<AppDestination> = _selectedDestination.asStateFlow()
 
+    /**
+     * True while the downloaded archive is being written to the catalog. Each import batch
+     * invalidates every query on the puzzles table, and the counts below read the whole table, so
+     * re-running them after every batch made the import slower and slower as the catalog grew.
+     */
+    private val isImporting: StateFlow<Boolean> = downloadController.progress
+        .map { it.isRunning && it.isImporting }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    /** Follows this query live, but only re-reads it every [IMPORT_REFRESH_MS] during an import. */
+    private fun <T> Flow<T>.polledWhileImporting(): Flow<T> {
+        val source = this
+        return isImporting.flatMapLatest { importing ->
+            if (!importing) {
+                source
+            } else {
+                flow {
+                    while (true) {
+                        emit(source.first())
+                        delay(IMPORT_REFRESH_MS)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Follows this query live, but keeps its last value during an import. */
+    private fun <T> Flow<T>.frozenWhileImporting(): Flow<T> {
+        val source = this
+        return isImporting.flatMapLatest { importing -> if (importing) emptyFlow() else source }
+    }
+
     val stats: StateFlow<DatabaseStats> = repository.statsFlow
+        .polledWhileImporting()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DatabaseStats())
 
     val solvedHistoryCount: StateFlow<Int> = repository.solvedHistoryCountFlow
@@ -115,7 +155,8 @@ class MainViewModel(
 
     val themeCounts: StateFlow<List<ThemeCount>> = preferences
         .flatMapLatest { prefs ->
-            repository.observeThemeCounts(prefs.minRating, prefs.maxRating)
+            // A join over every theme of every puzzle: too slow to re-read even every few seconds.
+            repository.observeThemeCounts(prefs.minRating, prefs.maxRating).frozenWhileImporting()
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -125,7 +166,7 @@ class MainViewModel(
                 themes = prefs.selectedThemes,
                 minRating = prefs.minRating,
                 maxRating = prefs.maxRating
-            )
+            ).polledWhileImporting()
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
@@ -139,12 +180,14 @@ class MainViewModel(
                 matchingUnsolvedCount
             } else {
                 repository.observeMatchingUnsolvedCount(draft.themes, draft.minRating, draft.maxRating)
+                    .polledWhileImporting()
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     /** The rating slider's range, following the lowest and highest rating in the catalog. */
     val ratingBounds: StateFlow<RatingBounds> = repository.ratingBoundsFlow
+        .polledWhileImporting()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), RatingFilter.FALLBACK_BOUNDS)
 
     val ratingHistory: StateFlow<List<RatingHistoryEntity>> = repository.ratingHistoryFlow
@@ -686,6 +729,9 @@ class MainViewModel(
     }
 
     companion object {
+        /** How often catalog counts are re-read while an import is writing to the catalog. */
+        const val IMPORT_REFRESH_MS = 15_000L
+
         val Factory = viewModelFactory {
             initializer {
                 val app = this[APPLICATION_KEY] as PocketTacticsApplication

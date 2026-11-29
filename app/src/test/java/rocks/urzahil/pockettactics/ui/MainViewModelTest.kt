@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlin.io.path.createTempDirectory
@@ -298,6 +299,30 @@ class MainViewModelTest {
         assertEquals(listOf("start refresh=true", "stop"), downloads.calls)
         assertEquals(7, vm.downloadProgress.value.puzzlesImported)
         assertNotNull(vm.activePuzzle.value)
+    }
+
+    @Test
+    fun `catalog counts are re-read every few seconds while the archive is imported`() = runTest(dispatcher) {
+        val (vm, _) = newViewModel()
+        assertEquals(1, vm.stats.value.totalCount)
+
+        downloads.progress.value = DownloadProgress(isRunning = true, isImporting = true)
+        runCurrent()
+        val (puzzle, themes) = SamplePuzzles.parse(SamplePuzzles.ENDGAME_ROW)
+        db.puzzleDao().insertBatchWithThemes(listOf(puzzle), themes)
+
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertEquals("not re-read after every batch", 1, vm.stats.value.totalCount)
+
+        advanceTimeBy(MainViewModel.IMPORT_REFRESH_MS)
+        runCurrent()
+        assertEquals(2, vm.stats.value.totalCount)
+
+        // Back to following the catalog live once the import ends; this also stops the polling.
+        downloads.progress.value = DownloadProgress()
+        advanceUntilIdle()
+        assertEquals(2, vm.stats.value.totalCount)
     }
 
     private class FakeDownloadController : DownloadController {
