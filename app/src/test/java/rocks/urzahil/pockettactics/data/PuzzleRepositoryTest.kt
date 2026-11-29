@@ -1,5 +1,6 @@
 package rocks.urzahil.pockettactics.data
 
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlin.io.path.createTempDirectory
 import org.junit.After
@@ -67,6 +68,16 @@ class PuzzleRepositoryTest {
 
         dao.markPuzzleSolved("0008Q", 1L, 0, false, 1320)
         assertNull(repo.getNextUnsolvedPuzzle(setOf("fork"), 0, 4000, "0008Q"))
+    }
+
+    @Test
+    fun `stats follow solves without recounting the catalog`() = runTest {
+        val repo = repository(0L, *allRows)
+        assertEquals(DatabaseStats(totalCount = 3, unsolvedCount = 3, solvedCount = 0), repo.statsFlow.first())
+
+        dao.markPuzzleSolved("0008Q", 1L, 0, false, 1320)
+
+        assertEquals(DatabaseStats(totalCount = 3, unsolvedCount = 2, solvedCount = 1), repo.statsFlow.first())
     }
 
     @Test

@@ -36,10 +36,9 @@ class PuzzleDaoTest {
         // A refresh writes the row again with isSolved = false from the CSV.
         insert(2L, SamplePuzzles.ENDGAME_ROW)
 
-        val stats = dao.observeStats().first()
-        assertEquals(1, stats.totalCount)
-        assertEquals(1, stats.solvedCount)
-        assertEquals(0, dao.countUnsolved())
+        assertEquals(1, dao.countPuzzles())
+        assertEquals(1, dao.observeSolvedCount().first())
+        assertFalse(dao.hasUnsolved())
     }
 
     @Test
@@ -61,7 +60,7 @@ class PuzzleDaoTest {
         val removed = dao.pruneCatalogToImport(2L)
 
         assertEquals(1, removed)
-        assertEquals(2, dao.observeStats().first().totalCount)
+        assertEquals(2, dao.countPuzzles())
         assertEquals(1, dao.observeTotalSolvedHistoryCount().first())
         val themes = dao.observeThemeCounts(0, 4000).first().map { it.theme }
         assertFalse("themes of the pruned puzzle are gone", "hangingPiece" in themes)

@@ -16,8 +16,7 @@ import kotlin.math.roundToInt
     tableName = "puzzles",
     indices = [
         Index(value = ["isSolved", "rating"]),
-        Index(value = ["rating"]),
-        Index(value = ["popularity"])
+        Index(value = ["rating"])
     ]
 )
 data class PuzzleEntity(
@@ -59,10 +58,10 @@ data class PuzzleEntity(
 
 @Entity(
     tableName = "puzzle_themes",
+    // The primary key's index already serves lookups by puzzleId.
     primaryKeys = ["puzzleId", "theme"],
     indices = [
-        Index(value = ["theme"]),
-        Index(value = ["puzzleId"])
+        Index(value = ["theme"])
     ]
 )
 data class PuzzleThemeEntity(

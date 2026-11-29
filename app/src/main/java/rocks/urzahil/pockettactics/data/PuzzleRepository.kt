@@ -1,8 +1,11 @@
 package rocks.urzahil.pockettactics.data
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlin.random.Random
 
 class PuzzleRepository(
@@ -11,7 +14,23 @@ class PuzzleRepository(
     private val downloader: LichessDownloader,
     private val random: Random = Random.Default
 ) {
-    val statsFlow: Flow<DatabaseStats> = puzzleDao.observeStats()
+    /**
+     * Bumped when an import may have changed how many puzzles the catalog holds. Counting every
+     * puzzle reads the whole table, so the total is recounted only then, not after every solve or
+     * every import batch.
+     */
+    private val catalogSizeChanges = MutableStateFlow(0)
+
+    val statsFlow: Flow<DatabaseStats> = combine(
+        catalogSizeChanges.map { puzzleDao.countPuzzles() },
+        puzzleDao.observeSolvedCount()
+    ) { total, solved ->
+        DatabaseStats(
+            totalCount = total,
+            unsolvedCount = (total - solved).coerceAtLeast(0),
+            solvedCount = solved
+        )
+    }
     val solvedHistoryCountFlow: Flow<Int> = puzzleDao.observeTotalSolvedHistoryCount()
     val preferencesFlow: Flow<UserPreferences> = preferencesStore.preferencesFlow
     val ratingHistoryFlow: Flow<List<RatingHistoryEntity>> = puzzleDao.observeRatingHistory()
@@ -161,7 +180,19 @@ class PuzzleRepository(
         isRefresh: Boolean,
         onProgress: suspend (DownloadProgress) -> Unit
     ): Int {
-        val imported = downloader.downloadFullDatabase(isRefresh = isRefresh, onProgress = onProgress)
+        var lastRecountMs = 0L
+        val imported = try {
+            downloader.downloadFullDatabase(isRefresh = isRefresh) { progress ->
+                val now = System.currentTimeMillis()
+                if (progress.isImporting && now - lastRecountMs >= CATALOG_RECOUNT_INTERVAL_MS) {
+                    lastRecountMs = now
+                    catalogSizeChanges.update { it + 1 }
+                }
+                onProgress(progress)
+            }
+        } finally {
+            catalogSizeChanges.update { it + 1 }
+        }
         if (imported > 0) {
             preferencesStore.setLastDownloadedAt(System.currentTimeMillis())
         }
@@ -173,8 +204,13 @@ class PuzzleRepository(
      * downloaded, but an interrupted refresh leaves the refresh reminder as it was.
      */
     suspend fun recordPartialDownload() {
-        if (puzzleDao.countUnsolved() > 0) {
+        if (puzzleDao.hasUnsolved()) {
             preferencesStore.setLastDownloadedAtIfUnset(System.currentTimeMillis())
         }
+    }
+
+    companion object {
+        /** How often the catalog's total is recounted while an import is adding puzzles. */
+        const val CATALOG_RECOUNT_INTERVAL_MS = 15_000L
     }
 }

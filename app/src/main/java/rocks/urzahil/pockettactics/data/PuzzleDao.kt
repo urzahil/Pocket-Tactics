@@ -10,16 +10,13 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface PuzzleDao {
 
-    @Query(
-        """
-        SELECT 
-            COUNT(*) AS totalCount,
-            SUM(CASE WHEN isSolved = 0 THEN 1 ELSE 0 END) AS unsolvedCount,
-            SUM(CASE WHEN isSolved = 1 THEN 1 ELSE 0 END) AS solvedCount
-        FROM puzzles
-        """
-    )
-    fun observeStats(): Flow<DatabaseStats>
+    /** Reads the whole table, so call it only when the catalog's size may have changed. */
+    @Query("SELECT COUNT(*) FROM puzzles")
+    suspend fun countPuzzles(): Int
+
+    /** Reads only the solved rows of the isSolved/rating index, so it stays cheap to re-run. */
+    @Query("SELECT COUNT(*) FROM puzzles WHERE isSolved = 1")
+    fun observeSolvedCount(): Flow<Int>
 
     // Two subqueries, so SQLite reads each end of the rating index instead of scanning all of it.
     @Query(
@@ -126,8 +123,8 @@ interface PuzzleDao {
     @Query("SELECT * FROM puzzles WHERE id = :puzzleId")
     suspend fun getPuzzleById(puzzleId: String): PuzzleEntity?
 
-    @Query("SELECT COUNT(*) FROM puzzles WHERE isSolved = 0")
-    suspend fun countUnsolved(): Int
+    @Query("SELECT EXISTS (SELECT 1 FROM puzzles WHERE isSolved = 0)")
+    suspend fun hasUnsolved(): Boolean
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPuzzles(puzzles: List<PuzzleEntity>)

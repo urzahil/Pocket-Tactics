@@ -1,7 +1,6 @@
 package rocks.urzahil.pockettactics.testing
 
 import kotlinx.coroutines.flow.Flow
-import rocks.urzahil.pockettactics.data.DatabaseStats
 import rocks.urzahil.pockettactics.data.PuzzleDao
 import rocks.urzahil.pockettactics.data.PuzzleEntity
 import rocks.urzahil.pockettactics.data.PuzzleThemeEntity
@@ -59,9 +58,10 @@ class FakePuzzleDao : PuzzleDao {
         puzzles.computeIfPresent(puzzleId) { _, p -> p.copy(isSolved = true) }
     }
 
-    override suspend fun countUnsolved(): Int = puzzles.values.count { !it.isSolved }
+    override suspend fun hasUnsolved(): Boolean = puzzles.values.any { !it.isSolved }
 
-    override fun observeStats(): Flow<DatabaseStats> = unused()
+    override suspend fun countPuzzles(): Int = puzzles.size
+    override fun observeSolvedCount(): Flow<Int> = unused()
     override fun observeRatingExtremes(): Flow<RatingExtremes> = unused()
     override fun observeTotalSolvedHistoryCount(): Flow<Int> = unused()
     override fun observeThemeCounts(minRating: Int, maxRating: Int): Flow<List<ThemeCount>> = unused()
