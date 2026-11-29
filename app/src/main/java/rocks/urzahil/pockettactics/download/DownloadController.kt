@@ -64,7 +64,8 @@ internal fun WorkInfo?.toDownloadProgress(lastRunning: DownloadProgress): Downlo
             puzzlesImported = progress.getInt(PuzzleDownloadWorker.KEY_IMPORTED, 0),
             compressedBytesRead = progress.getLong(PuzzleDownloadWorker.KEY_BYTES_READ, 0L),
             totalCompressedBytes = progress.getLong(PuzzleDownloadWorker.KEY_TOTAL_BYTES, -1L),
-            statusText = progress.getString(PuzzleDownloadWorker.KEY_STATUS) ?: "Connecting to Lichess…"
+            statusText = progress.getString(PuzzleDownloadWorker.KEY_STATUS) ?: "Connecting to Lichess…",
+            isImporting = progress.getBoolean(PuzzleDownloadWorker.KEY_IMPORTING, false)
         )
         WorkInfo.State.SUCCEEDED -> {
             val count = outputData.getInt(PuzzleDownloadWorker.KEY_IMPORTED, 0)
@@ -82,7 +83,12 @@ internal fun WorkInfo?.toDownloadProgress(lastRunning: DownloadProgress): Downlo
             val kept = lastRunning.puzzlesImported
             DownloadProgress(
                 puzzlesImported = kept,
-                statusText = if (kept > 0) "Stopped — kept %,d puzzles offline.".format(kept) else "Download cancelled."
+                statusText = when {
+                    kept > 0 -> "Stopped — kept %,d puzzles offline.".format(kept)
+                    lastRunning.compressedBytesRead > 0L ->
+                        "Stopped — the download resumes where it left off."
+                    else -> "Download cancelled."
+                }
             )
         }
     }

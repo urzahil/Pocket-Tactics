@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlin.io.path.createTempDirectory
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -73,7 +74,7 @@ class MainViewModelTest {
         val repository = PuzzleRepository(
             puzzleDao = dao,
             preferencesStore = PreferencesStore(InMemoryPreferencesDataStore()),
-            downloader = LichessDownloader(dao)
+            downloader = LichessDownloader(dao, archiveDir = createTempDirectory("archive").toFile())
         )
         val vm = MainViewModel(repository, downloads)
         advanceUntilIdle() // loads the first puzzle and plays the opponent's setup move

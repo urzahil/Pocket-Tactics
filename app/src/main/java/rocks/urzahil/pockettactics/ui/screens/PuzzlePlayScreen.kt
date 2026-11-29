@@ -999,11 +999,11 @@ fun DownloadStatusCard(
                         )
                     }
                     val mbRead = progress.compressedBytesRead / (1024.0 * 1024.0)
-                    val progressLine = if (progress.totalCompressedBytes > 0L) {
-                        val totalMb = progress.totalCompressedBytes / (1024.0 * 1024.0)
-                        "%,d puzzles · %.1f / %.1f MB".format(progress.puzzlesImported, mbRead, totalMb)
-                    } else {
-                        "%,d puzzles · %.1f MB streamed".format(progress.puzzlesImported, mbRead)
+                    val totalMb = progress.totalCompressedBytes / (1024.0 * 1024.0)
+                    val progressLine = when {
+                        progress.isImporting -> "%,d puzzles imported".format(progress.puzzlesImported)
+                        progress.totalCompressedBytes > 0L -> "%.1f / %.1f MB downloaded".format(mbRead, totalMb)
+                        else -> "%.1f MB downloaded".format(mbRead)
                     }
                     Text(
                         text = progressLine,
