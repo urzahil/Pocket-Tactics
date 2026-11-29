@@ -69,17 +69,32 @@ class PuzzleDaoTest {
     }
 
     @Test
-    fun `random unsolved puzzle honours rating range, themes and the excluded id`() = runTest {
+    fun `first unsolved puzzle honours the rowid range, rating range, themes and the excluded id`() = runTest {
         insert(1L, SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW, SamplePuzzles.FORK_ROW)
+        val range = dao.getRowIdRange()
+        val first = requireNotNull(range.lowest)
+        val last = requireNotNull(range.highest)
+        assertEquals(2L, last - first)
 
-        assertEquals("0008Q", dao.getRandomUnsolvedPuzzle(1300, 1400, "")?.id)
-        assertNull(dao.getRandomUnsolvedPuzzle(1300, 1400, "0008Q"))
-        assertEquals("0008Q", dao.getRandomUnsolvedPuzzleByThemes(listOf("fork"), 0, 4000, "")?.id)
-        assertNull(dao.getRandomUnsolvedPuzzleByThemes(listOf("fork"), 1400, 4000, ""))
+        assertEquals("00008", dao.findFirstUnsolvedPuzzle(first, last, 0, 4000, "")?.id)
+        assertEquals("0000D", dao.findFirstUnsolvedPuzzle(first + 1, last, 0, 4000, "")?.id)
+        assertEquals("0000D", dao.findFirstUnsolvedPuzzle(first, last, 0, 4000, "00008")?.id)
+        assertEquals("0008Q", dao.findFirstUnsolvedPuzzle(first, last, 1300, 1400, "")?.id)
+        assertNull(dao.findFirstUnsolvedPuzzle(first, last, 1300, 1400, "0008Q"))
+        assertNull(dao.findFirstUnsolvedPuzzle(first, first + 1, 1300, 1400, ""))
+
+        assertEquals("0008Q", dao.findFirstUnsolvedPuzzleByThemes(first, last, listOf("fork"), 0, 4000, "")?.id)
+        assertEquals("0000D", dao.findFirstUnsolvedPuzzleByThemes(first, last, listOf("short", "pin"), 0, 4000, "")?.id)
+        assertNull(dao.findFirstUnsolvedPuzzleByThemes(first, last, listOf("fork"), 1400, 4000, ""))
 
         dao.markPuzzleSolved("0008Q", 1L, 0, false, 1320)
-        assertNull(dao.getRandomUnsolvedPuzzleByThemes(listOf("fork"), 0, 4000, ""))
-        assertNotNull(dao.getRandomUnsolvedPuzzle(0, 4000, ""))
+        assertNull(dao.findFirstUnsolvedPuzzleByThemes(first, last, listOf("fork"), 0, 4000, ""))
+        assertNotNull(dao.findFirstUnsolvedPuzzle(first, last, 0, 4000, ""))
+    }
+
+    @Test
+    fun `rowid range is empty for an empty catalog`() = runTest {
+        assertEquals(RowIdRange(null, null), dao.getRowIdRange())
     }
 
     @Test

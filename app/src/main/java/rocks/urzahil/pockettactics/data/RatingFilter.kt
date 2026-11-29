@@ -43,3 +43,6 @@ data class RatingBounds(val min: Int, val max: Int) {
 
 /** Lowest and highest puzzle rating in the catalog; both null when it is empty. */
 data class RatingExtremes(val lowest: Int?, val highest: Int?)
+
+/** Lowest and highest rowid in the puzzles table; both null when it is empty. */
+data class RowIdRange(val lowest: Long?, val highest: Long?)

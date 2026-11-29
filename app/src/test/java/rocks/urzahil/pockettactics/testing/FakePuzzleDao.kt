@@ -7,6 +7,7 @@ import rocks.urzahil.pockettactics.data.PuzzleEntity
 import rocks.urzahil.pockettactics.data.PuzzleThemeEntity
 import rocks.urzahil.pockettactics.data.RatingExtremes
 import rocks.urzahil.pockettactics.data.RatingHistoryEntity
+import rocks.urzahil.pockettactics.data.RowIdRange
 import rocks.urzahil.pockettactics.data.SolvedPuzzleEntity
 import rocks.urzahil.pockettactics.data.ThemeCount
 import rocks.urzahil.pockettactics.data.ThemePerformanceStats
@@ -66,8 +67,10 @@ class FakePuzzleDao : PuzzleDao {
     override fun observeThemeCounts(minRating: Int, maxRating: Int): Flow<List<ThemeCount>> = unused()
     override fun observeMatchingUnsolvedCount(minRating: Int, maxRating: Int): Flow<Int> = unused()
     override fun observeMatchingUnsolvedCountByThemes(themes: List<String>, minRating: Int, maxRating: Int): Flow<Int> = unused()
-    override suspend fun getRandomUnsolvedPuzzle(minRating: Int, maxRating: Int, excludeId: String): PuzzleEntity? = unused()
-    override suspend fun getRandomUnsolvedPuzzleByThemes(themes: List<String>, minRating: Int, maxRating: Int, excludeId: String): PuzzleEntity? = unused()
+    override suspend fun getRowIdRange(): RowIdRange = unused()
+    override suspend fun findFirstUnsolvedPuzzle(fromRowId: Long, toRowId: Long, minRating: Int, maxRating: Int, excludeId: String): PuzzleEntity? = unused()
+    override suspend fun findFirstUnsolvedPuzzleByThemes(fromRowId: Long, toRowId: Long, themes: List<String>, minRating: Int, maxRating: Int, excludeId: String): PuzzleEntity? = unused()
+    override suspend fun getPuzzleById(puzzleId: String): PuzzleEntity? = puzzles[puzzleId]
     override suspend fun insertRatingHistory(entry: RatingHistoryEntity) = unused()
     override fun observeRatingHistory(): Flow<List<RatingHistoryEntity>> = unused()
     override fun observeThemePerformance(): Flow<List<ThemePerformanceStats>> = unused()

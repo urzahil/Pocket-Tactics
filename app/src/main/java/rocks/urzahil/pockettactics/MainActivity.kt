@@ -74,9 +74,6 @@ fun PocketTacticsApp(viewModel: MainViewModel = viewModel(factory = MainViewMode
     val stats by viewModel.stats.collectAsStateWithLifecycle()
     val solvedHistoryCount by viewModel.solvedHistoryCount.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
-    val themeCounts by viewModel.themeCounts.collectAsStateWithLifecycle()
-    val draftMatchingCount by viewModel.draftMatchingCount.collectAsStateWithLifecycle()
-    val ratingBounds by viewModel.ratingBounds.collectAsStateWithLifecycle()
     val ratingHistory by viewModel.ratingHistory.collectAsStateWithLifecycle()
     val themePerformance by viewModel.themePerformance.collectAsStateWithLifecycle()
     val activePuzzle by viewModel.activePuzzle.collectAsStateWithLifecycle()
@@ -179,6 +176,11 @@ fun PocketTacticsApp(viewModel: MainViewModel = viewModel(factory = MainViewMode
                     }
 
                     AppDestination.TOPICS -> {
+                        // Collected only here: these queries re-run after every solve, and the
+                        // per-theme counts read the whole catalog, so they must not run while playing.
+                        val themeCounts by viewModel.themeCounts.collectAsStateWithLifecycle()
+                        val draftMatchingCount by viewModel.draftMatchingCount.collectAsStateWithLifecycle()
+                        val ratingBounds by viewModel.ratingBounds.collectAsStateWithLifecycle()
                         FilterCatalogScreen(
                             preferences = preferences,
                             ratingBounds = ratingBounds,
