@@ -83,17 +83,7 @@ class PuzzleDownloadWorker(
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(context.getString(R.string.download_notification_title))
-            .setContentText(
-                if (progress.puzzlesImported > 0) {
-                    context.resources.getQuantityString(
-                        R.plurals.download_notification_progress,
-                        progress.puzzlesImported,
-                        progress.puzzlesImported
-                    )
-                } else {
-                    progress.statusText.ifEmpty { context.getString(R.string.download_notification_connecting) }
-                }
-            )
+            .setContentText(notificationText(context, progress.statusText, percent))
             .setProgress(100, percent ?: 0, percent == null)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -131,6 +121,12 @@ class PuzzleDownloadWorker(
         private const val CHANNEL_ID = "puzzle_download"
         private const val NOTIFICATION_ID = 1001
         private const val NOTIFICATION_INTERVAL_MS = 1_000L
+
+        /** The phase and how far it has got, e.g. "Importing puzzles… 42%", without a puzzle count. */
+        internal fun notificationText(context: Context, statusText: String, percent: Int?): String {
+            val status = statusText.ifEmpty { context.getString(R.string.download_notification_connecting) }
+            return if (percent != null) "$status $percent%" else status
+        }
 
         private fun DownloadProgress.toWorkData() = workDataOf(
             KEY_IMPORTED to puzzlesImported,
