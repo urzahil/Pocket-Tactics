@@ -79,7 +79,7 @@
     <string name="cd_step_back">Previous move</string>
     <string name="cd_step_forward">Next move</string>
     <string name="download_channel_name">Puzzle downloads</string>
-    <string name="download_notification_title">Downloading Lichess puzzles</string>
+    <string name="download_notification_title">Downloading puzzles</string>
     <string name="download_notification_connecting">Connecting…</string>
     <plurals name="download_notification_progress">
         <item quantity="one">%1$,d puzzle imported</item>
