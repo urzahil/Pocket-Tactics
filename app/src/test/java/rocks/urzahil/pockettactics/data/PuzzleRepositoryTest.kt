@@ -1,6 +1,7 @@
 package rocks.urzahil.pockettactics.data
 
 import kotlinx.coroutines.test.runTest
+import kotlin.io.path.createTempDirectory
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -33,7 +34,7 @@ class PuzzleRepositoryTest {
         return PuzzleRepository(
             puzzleDao = dao,
             preferencesStore = PreferencesStore(InMemoryPreferencesDataStore()),
-            downloader = LichessDownloader(dao),
+            downloader = LichessDownloader(dao, archiveDir = createTempDirectory("archive").toFile()),
             random = FixedPivot(pivotOffset)
         )
     }

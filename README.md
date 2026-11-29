@@ -4,8 +4,9 @@ An offline chess tactics trainer for Android. Pocket Tactics downloads the open 
 
 ## Features
 
-- **Fully offline play.** The whole Lichess puzzle archive (`lichess_db_puzzle.csv.zst`) is streamed, decompressed and imported straight into a local Room database. No uncompressed copy is ever written to disk.
-- **Background download.** The import runs as a foreground service with a progress notification, so it continues when you leave the app. Stop it from the app or the notification and you keep everything imported so far.
+- **Fully offline play.** The whole Lichess puzzle archive (`lichess_db_puzzle.csv.zst`) is downloaded in its compressed form, then decompressed and imported into a local Room database. No uncompressed copy is ever written to disk, and the compressed file is deleted once imported.
+- **Background download.** The download and import run as a foreground service with a progress notification, so they continue when you leave the app.
+- **Resumable download.** A dropped connection is retried and picks up from the bytes already saved, and so does a download you stopped from the app or the notification. Stopping during the import keeps everything imported so far.
 - **Safe refresh.** Refreshing never empties the catalog first. Puzzles are updated in place, and puzzles Lichess has dropped are removed only once the whole new archive has arrived, so a failed or stopped refresh leaves your library as it was.
 - **Interactive board**
   - Tap-to-move and drag-and-drop, with legal-move highlights and a promotion picker.
@@ -28,7 +29,7 @@ An offline chess tactics trainer for Android. Pocket Tactics downloads the open 
 
 - Kotlin and Jetpack Compose with Material 3
 - Room for the puzzle catalog, solved ledger and rating history, and DataStore for preferences
-- OkHttp and [zstd-jni](https://github.com/luben/zstd-jni) for streaming and decompressing the archive
+- OkHttp and [zstd-jni](https://github.com/luben/zstd-jni) for downloading and decompressing the archive
 - A self-contained chess rules engine in pure Kotlin: FEN parsing, legal move generation including castling, en passant, promotion and pins, check and mate detection, UCI parsing and SAN output
 - WorkManager for the background download
 - JUnit, Robolectric, Compose UI tests and MockWebServer for unit tests

@@ -20,8 +20,8 @@ import rocks.urzahil.pockettactics.data.DownloadProgress
 import rocks.urzahil.pockettactics.data.PuzzleRepository
 
 /**
- * Downloads the Lichess archive as a foreground service, so the import keeps going when the app
- * is in the background or its activity is destroyed.
+ * Downloads and imports the Lichess archive as a foreground service, so it keeps going when the
+ * app is in the background or its activity is destroyed.
  */
 class PuzzleDownloadWorker(
     context: Context,
@@ -125,6 +125,7 @@ class PuzzleDownloadWorker(
         const val KEY_BYTES_READ = "bytes_read"
         const val KEY_TOTAL_BYTES = "total_bytes"
         const val KEY_STATUS = "status"
+        const val KEY_IMPORTING = "importing"
         const val KEY_ERROR = "error"
 
         private const val CHANNEL_ID = "puzzle_download"
@@ -135,7 +136,8 @@ class PuzzleDownloadWorker(
             KEY_IMPORTED to puzzlesImported,
             KEY_BYTES_READ to compressedBytesRead,
             KEY_TOTAL_BYTES to totalCompressedBytes,
-            KEY_STATUS to statusText
+            KEY_STATUS to statusText,
+            KEY_IMPORTING to isImporting
         )
     }
 }

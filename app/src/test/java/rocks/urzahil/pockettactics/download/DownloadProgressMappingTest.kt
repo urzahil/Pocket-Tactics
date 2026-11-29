@@ -69,5 +69,21 @@ class DownloadProgressMappingTest {
 
         val nothing = info(WorkInfo.State.CANCELLED).toDownloadProgress(DownloadProgress())
         assertEquals("Download cancelled.", nothing.statusText)
+
+        val midDownload = DownloadProgress(isRunning = true, compressedBytesRead = 4096L, totalCompressedBytes = 8192L)
+        assertEquals(
+            "Stopped — the download resumes where it left off.",
+            info(WorkInfo.State.CANCELLED).toDownloadProgress(midDownload).statusText
+        )
+    }
+
+    @Test
+    fun `running work reports whether the archive is being imported`() {
+        val importing = info(
+            WorkInfo.State.RUNNING,
+            progress = workDataOf(PuzzleDownloadWorker.KEY_IMPORTING to true)
+        ).toDownloadProgress(DownloadProgress())
+        assertTrue(importing.isImporting)
+        assertFalse(info(WorkInfo.State.RUNNING).toDownloadProgress(DownloadProgress()).isImporting)
     }
 }
