@@ -1,0 +1,89 @@
+<resources>
+    <string name="app_name">Pocket Tactics</string>
+
+    <!-- Navigation -->
+    <string name="nav_play">Play</string>
+    <string name="nav_topics">Topics</string>
+    <string name="nav_dashboard">Stats</string>
+    <string name="nav_library">Library</string>
+
+    <!-- Play Screen -->
+    <string name="white_to_move">White to move</string>
+    <string name="black_to_move">Black to move</string>
+    <string name="rating_label">Rating %1$d</string>
+    <string name="status_find_best_move">Find the best move for %1$s</string>
+    <string name="status_opponent_playing">Opponent moving…</string>
+    <string name="status_good_move">Strong move! Keep going.</string>
+    <string name="status_try_again">Not the best move — try again</string>
+    <string name="status_solved">Solved! Well played.</string>
+    <string name="status_solution_shown">Solution revealed</string>
+    <string name="action_hint">Hint</string>
+    <string name="action_solution">Solution</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_skip">Skip</string>
+    <string name="action_next_puzzle">Next Puzzle</string>
+    <string name="choose_promotion">Promote Pawn</string>
+    <string name="no_matching_puzzles_title">No Unsolved Puzzles Match</string>
+    <string name="no_matching_puzzles_body">You have solved every puzzle in this rating and theme filter. Widen your filter or refresh your puzzle database.</string>
+    <string name="action_reset_filters">Reset Filters</string>
+
+    <!-- Refresh Banner -->
+    <string name="refresh_due_title">Puzzle database is over 30 days old</string>
+    <string name="refresh_due_subtitle">Refresh from Lichess for new puzzles. Your solved progress is preserved.</string>
+    <string name="action_refresh_now">Refresh</string>
+
+    <!-- Topics / Filter Screen -->
+    <string name="topics_title">Tactical Filters</string>
+    <string name="rating_range_title">Rating Range</string>
+    <string name="themes_section_title">Tactical Themes</string>
+    <string name="themes_multiselect_hint">Select one or more themes to combine them</string>
+    <string name="all_themes">All Themes</string>
+    <string name="clear_themes">Clear</string>
+    <string name="apply_and_play">Play Filtered</string>
+
+    <!-- Dashboard / Stats Screen -->
+    <string name="dashboard_title">Your Progress</string>
+    <string name="dashboard_subtitle">Tactical rating trajectory and offline solve statistics</string>
+    <string name="rating_over_time_title">Rating Over Time</string>
+    <string name="rating_chart_empty_title">No Rating History Yet</string>
+    <string name="rating_chart_empty_body">Solve your first puzzle to start tracking your Elo rating curve and theme accuracy.</string>
+    <string name="current_rating_label">Tactical Rating</string>
+    <string name="peak_rating_label">Peak</string>
+    <string name="accuracy_label">Accuracy</string>
+    <string name="best_streak_label">Best Streak</string>
+    <string name="highest_solved_label">Hardest Solved</string>
+    <string name="avg_solved_rating_label">Avg Solved</string>
+    <string name="total_attempts_label">Rated Attempts</string>
+    <string name="theme_performance_title">Theme Accuracy</string>
+    <string name="recent_activity_title">Recent Puzzles</string>
+
+    <!-- Library / Sync Screen -->
+    <string name="library_title">Offline Library</string>
+    <string name="onboarding_title">Offline Chess Tactics</string>
+    <string name="onboarding_subtitle">Streams the full open Lichess puzzle database directly into local Room storage. Once downloaded, play completely offline — zero internet required.</string>
+    <string name="action_download_puzzles">Download Full Lichess DB</string>
+    <string name="action_refresh_database">Refresh Full Database</string>
+    <string name="action_stop_download">Stop &amp; Keep Imported</string>
+    <string name="stat_unsolved">Unsolved</string>
+    <string name="stat_solved">Solved</string>
+    <string name="stat_total">Total Stored</string>
+    <string name="board_style_title">Board Palette</string>
+    <string name="board_style_walnut">Walnut Wood</string>
+    <string name="board_style_tournament">Tournament Green</string>
+    <string name="board_style_slate">Slate Stone</string>
+    <string name="last_updated_never">Not downloaded yet</string>
+    <string name="source_attribution">Source: database.lichess.org/lichess_db_puzzle.csv.zst (CC0)</string>
+
+    <!-- Accessibility -->
+    <string name="cd_chess_hero">Illustrated walnut chessboard with carved knight and king</string>
+    <string name="cd_step_back">Previous move</string>
+    <string name="cd_step_forward">Next move</string>
+    <string name="download_channel_name">Puzzle downloads</string>
+    <string name="download_notification_title">Downloading Lichess puzzles</string>
+    <string name="download_notification_connecting">Connecting…</string>
+    <plurals name="download_notification_progress">
+        <item quantity="one">%1$,d puzzle imported</item>
+        <item quantity="other">%1$,d puzzles imported</item>
+    </plurals>
+    <string name="download_notification_stop">Stop</string>
+</resources>

@@ -1,0 +1,313 @@
+package rocks.urzahil.pockettactics.ui
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import rocks.urzahil.pockettactics.chess.PieceColor
+import rocks.urzahil.pockettactics.chess.Square
+import rocks.urzahil.pockettactics.data.AppDatabase
+import rocks.urzahil.pockettactics.data.DownloadProgress
+import rocks.urzahil.pockettactics.data.EloRatingCalculator
+import rocks.urzahil.pockettactics.data.LichessDownloader
+import rocks.urzahil.pockettactics.data.PreferencesStore
+import rocks.urzahil.pockettactics.data.PuzzleRepository
+import rocks.urzahil.pockettactics.data.RatingBounds
+import rocks.urzahil.pockettactics.data.RatingFilter
+import rocks.urzahil.pockettactics.download.DownloadController
+import rocks.urzahil.pockettactics.testing.SamplePuzzles
+import rocks.urzahil.pockettactics.testing.inMemoryDatabase
+import rocks.urzahil.pockettactics.testing.InMemoryPreferencesDataStore
+
+/**
+ * Plays real Lichess puzzle 00008 through the ViewModel. The opponent opens with f2g3; White then
+ * plays e6e7 (b2b1) b3c1 (b1c1) h6c1.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+class MainViewModelTest {
+
+    private val dispatcher = StandardTestDispatcher()
+    private lateinit var db: AppDatabase
+    private val downloads = FakeDownloadController()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(dispatcher)
+        // Room runs its queries on the test dispatcher, so virtual time drives everything.
+        db = inMemoryDatabase(queryContext = dispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+        Dispatchers.resetMain()
+    }
+
+    private fun sq(name: String) = requireNotNull(Square.fromAlgebraic(name))
+
+    private suspend fun TestScope.newViewModel(vararg rows: String = arrayOf(SamplePuzzles.MATE_ROW)):
+        Pair<MainViewModel, PuzzleRepository> {
+        val dao = db.puzzleDao()
+        val parsed = rows.map { SamplePuzzles.parse(it) }
+        dao.insertBatchWithThemes(parsed.map { it.first }, parsed.flatMap { it.second })
+        val repository = PuzzleRepository(
+            puzzleDao = dao,
+            preferencesStore = PreferencesStore(InMemoryPreferencesDataStore()),
+            downloader = LichessDownloader(dao)
+        )
+        val vm = MainViewModel(repository, downloads)
+        advanceUntilIdle() // loads the first puzzle and plays the opponent's setup move
+        return vm to repository
+    }
+
+    private fun MainViewModel.play(from: String, to: String) = onPieceDragged(sq(from), sq(to))
+
+    @Test
+    fun `loads a puzzle and plays the opponent's setup move`() = runTest(dispatcher) {
+        val (vm, _) = newViewModel()
+        val state = requireNotNull(vm.activePuzzle.value)
+
+        assertEquals("00008", state.puzzle.id)
+        assertEquals(PieceColor.WHITE, state.playerColor)
+        assertEquals(PuzzlePlayStatus.PLAYER_TURN, state.status)
+        assertEquals(listOf("Bxg3"), state.moveHistorySan)
+        assertTrue(state.isInteractive)
+    }
+
+    @Test
+    fun `a clean solve marks the puzzle solved and raises the rating`() = runTest(dispatcher) {
+        val (vm, repository) = newViewModel()
+
+        vm.play("e6", "e7"); advanceUntilIdle()
+        vm.play("b3", "c1"); advanceUntilIdle()
+        vm.play("h6", "c1"); advanceUntilIdle()
+
+        val state = requireNotNull(vm.activePuzzle.value)
+        assertEquals(PuzzlePlayStatus.SOLVED, state.status)
+        assertEquals(listOf("Bxg3", "Rxe7", "Qb1+", "Nc1", "Qxc1+", "Qxc1"), state.moveHistorySan)
+        assertTrue(state.lastRatingDelta!! > 0)
+        assertEquals(1, repository.statsFlow.first().solvedCount)
+        val history = repository.ratingHistoryFlow.first().single()
+        assertTrue(history.solvedCleanly)
+        assertTrue(repository.preferencesFlow.first().userRating > EloRatingCalculator.INITIAL_RATING)
+    }
+
+    @Test
+    fun `a wrong move is flagged and does not advance the puzzle`() = runTest(dispatcher) {
+        val (vm, _) = newViewModel()
+
+        vm.play("h2", "g3")
+        val state = requireNotNull(vm.activePuzzle.value)
+        assertEquals(PuzzlePlayStatus.WRONG_MOVE, state.status)
+        assertEquals(1, state.mistakes)
+        assertEquals(sq("h2") to sq("g3"), state.wrongMoveSquares)
+        assertEquals(1, state.moveHistorySan.size)
+
+        advanceUntilIdle()
+        assertNull("the red flash clears", vm.activePuzzle.value!!.wrongMoveSquares)
+    }
+
+    @Test
+    fun `skipping after a mistake records a miss`() = runTest(dispatcher) {
+        val (vm, repository) = newViewModel(SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW)
+        // Make sure the mate puzzle is the one being played.
+        while (vm.activePuzzle.value!!.puzzle.id != "00008") {
+            vm.loadNextPuzzle(); advanceUntilIdle()
+        }
+        val ratedBefore = repository.ratingHistoryFlow.first().size
+
+        vm.play("h2", "g3")
+        vm.loadNextPuzzle()
+        advanceUntilIdle()
+
+        val history = repository.ratingHistoryFlow.first()
+        assertEquals(ratedBefore + 1, history.size)
+        assertFalse(history.last().solvedCleanly)
+        assertEquals("00008", history.last().puzzleId)
+        assertEquals(0, repository.statsFlow.first().solvedCount)
+    }
+
+    @Test
+    fun `skipping without a mistake or hint is free`() = runTest(dispatcher) {
+        val (vm, repository) = newViewModel()
+        vm.loadNextPuzzle()
+        advanceUntilIdle()
+        assertEquals(0, repository.ratingHistoryFlow.first().size)
+    }
+
+    @Test
+    fun `retrying after a mistake records the miss once and solving it later does not rate again`() =
+        runTest(dispatcher) {
+            val (vm, repository) = newViewModel()
+
+            vm.play("h2", "g3")
+            vm.retryCurrentPuzzle(); advanceUntilIdle()
+            assertEquals(1, repository.ratingHistoryFlow.first().size)
+
+            vm.play("e6", "e7"); advanceUntilIdle()
+            vm.play("b3", "c1"); advanceUntilIdle()
+            vm.play("h6", "c1"); advanceUntilIdle()
+
+            assertEquals(PuzzlePlayStatus.SOLVED, vm.activePuzzle.value!!.status)
+            assertEquals(1, repository.ratingHistoryFlow.first().size)
+            assertEquals(1, repository.statsFlow.first().solvedCount)
+        }
+
+    @Test
+    fun `a hint shows the piece, then the target square`() = runTest(dispatcher) {
+        val (vm, _) = newViewModel()
+
+        vm.requestHint()
+        var state = vm.activePuzzle.value!!
+        assertTrue(state.usedHint)
+        assertEquals(sq("e6"), state.hintSourceSquare)
+        assertNull(state.hintTargetSquare)
+
+        vm.requestHint()
+        state = vm.activePuzzle.value!!
+        assertEquals(sq("e7"), state.hintTargetSquare)
+    }
+
+    @Test
+    fun `a hint is ignored while the opponent's reply is pending`() = runTest(dispatcher) {
+        val (vm, _) = newViewModel()
+
+        vm.play("e6", "e7")
+        assertEquals(PuzzlePlayStatus.GOOD_MOVE, vm.activePuzzle.value!!.status)
+        vm.requestHint()
+
+        val state = vm.activePuzzle.value!!
+        assertFalse(state.usedHint)
+        assertNull(state.hintSourceSquare)
+        advanceUntilIdle()
+        assertEquals(PuzzlePlayStatus.PLAYER_TURN, vm.activePuzzle.value!!.status)
+    }
+
+    @Test
+    fun `revealing the solution plays it out and records a miss`() = runTest(dispatcher) {
+        val (vm, repository) = newViewModel()
+
+        vm.revealSolution()
+        advanceUntilIdle()
+
+        val state = vm.activePuzzle.value!!
+        assertEquals(PuzzlePlayStatus.SOLUTION_REVEALED, state.status)
+        assertEquals(6, state.moveHistorySan.size)
+        assertTrue(state.lastRatingDelta!! < 0)
+        assertEquals(0, repository.statsFlow.first().solvedCount)
+        assertFalse(repository.ratingHistoryFlow.first().single().solvedCleanly)
+    }
+
+    @Test
+    fun `history navigation stays within the played moves`() = runTest(dispatcher) {
+        val (vm, _) = newViewModel()
+
+        vm.stepHistoryBack()
+        assertEquals(0, vm.activePuzzle.value!!.viewPlyIndex)
+        assertFalse(vm.activePuzzle.value!!.isInteractive)
+        vm.stepHistoryBack()
+        assertEquals(0, vm.activePuzzle.value!!.viewPlyIndex)
+        vm.jumpToPly(99)
+        assertEquals(1, vm.activePuzzle.value!!.viewPlyIndex)
+        assertTrue(vm.activePuzzle.value!!.isInteractive)
+    }
+
+    @Test
+    fun `filters with no match show the empty state`() = runTest(dispatcher) {
+        val (vm, _) = newViewModel()
+
+        vm.applyFilters(minRating = 2500, maxRating = 3000, themes = emptySet(), jumpToPlay = true)
+        advanceUntilIdle()
+
+        assertTrue(vm.noMatchingPuzzles.value)
+        assertNull(vm.activePuzzle.value)
+    }
+
+    @Test
+    fun `the draft count follows the selection being edited`() = runTest(dispatcher) {
+        val (vm, _) = newViewModel(SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW, SamplePuzzles.FORK_ROW)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.draftMatchingCount.collect {} }
+
+        vm.updateDraftFilter(1300, 1600, emptySet())
+        advanceUntilIdle()
+        assertEquals(2, vm.draftMatchingCount.value)
+
+        vm.updateDraftFilter(RatingFilter.NO_MIN, RatingFilter.NO_MAX, setOf("fork"))
+        advanceTimeBy(50) // still debouncing
+        assertEquals(2, vm.draftMatchingCount.value)
+        advanceUntilIdle()
+        assertEquals(1, vm.draftMatchingCount.value)
+    }
+
+    @Test
+    fun `the full range reaches puzzles outside the old 400-3000 limits`() = runTest(dispatcher) {
+        val (vm, _) = newViewModel(
+            SamplePuzzles.MATE_ROW,
+            SamplePuzzles.withRating("LOW", 399),
+            SamplePuzzles.withRating("TOP", 3330)
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.ratingBounds.collect {} }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.draftMatchingCount.collect {} }
+
+        vm.updateDraftFilter(RatingFilter.NO_MIN, RatingFilter.NO_MAX, emptySet())
+        advanceUntilIdle()
+        assertEquals(RatingBounds(350, 3350), vm.ratingBounds.value)
+        assertEquals(3, vm.draftMatchingCount.value)
+
+        // "2200+" includes the hardest puzzle.
+        vm.applyFilters(2200, RatingFilter.NO_MAX, emptySet(), jumpToPlay = true)
+        advanceUntilIdle()
+        assertEquals("TOP", vm.activePuzzle.value!!.puzzle.id)
+
+        vm.resetFiltersAndPlay()
+        advanceUntilIdle()
+        assertFalse(vm.noMatchingPuzzles.value)
+    }
+
+    @Test
+    fun `download requests go to the download controller`() = runTest(dispatcher) {
+        val (vm, _) = newViewModel()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.downloadProgress.collect {} }
+
+        vm.startDownload(replaceExisting = true)
+        vm.stopDownload()
+        downloads.progress.value = DownloadProgress(isRunning = true, puzzlesImported = 7)
+        advanceUntilIdle()
+
+        assertEquals(listOf("start refresh=true", "stop"), downloads.calls)
+        assertEquals(7, vm.downloadProgress.value.puzzlesImported)
+        assertNotNull(vm.activePuzzle.value)
+    }
+
+    private class FakeDownloadController : DownloadController {
+        override val progress = MutableStateFlow(DownloadProgress())
+        val calls = mutableListOf<String>()
+        override fun start(isRefresh: Boolean) {
+            calls += "start refresh=$isRefresh"
+        }
+
+        override fun stop() {
+            calls += "stop"
+        }
+    }
+}

@@ -1,0 +1,291 @@
+package rocks.urzahil.pockettactics
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Insights
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Insights
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import rocks.urzahil.pockettactics.ui.AppDestination
+import rocks.urzahil.pockettactics.ui.MainViewModel
+import rocks.urzahil.pockettactics.ui.screens.DashboardScreen
+import rocks.urzahil.pockettactics.ui.screens.DatabaseSyncScreen
+import rocks.urzahil.pockettactics.ui.screens.FilterCatalogScreen
+import rocks.urzahil.pockettactics.ui.screens.PuzzlePlayScreen
+import rocks.urzahil.pockettactics.ui.theme.PocketTacticsTheme
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            PocketTacticsTheme {
+                PocketTacticsApp()
+            }
+        }
+    }
+}
+
+@Composable
+fun PocketTacticsApp(viewModel: MainViewModel = viewModel(factory = MainViewModel.Factory)) {
+    val destination by viewModel.selectedDestination.collectAsStateWithLifecycle()
+    val stats by viewModel.stats.collectAsStateWithLifecycle()
+    val solvedHistoryCount by viewModel.solvedHistoryCount.collectAsStateWithLifecycle()
+    val preferences by viewModel.preferences.collectAsStateWithLifecycle()
+    val themeCounts by viewModel.themeCounts.collectAsStateWithLifecycle()
+    val draftMatchingCount by viewModel.draftMatchingCount.collectAsStateWithLifecycle()
+    val ratingBounds by viewModel.ratingBounds.collectAsStateWithLifecycle()
+    val ratingHistory by viewModel.ratingHistory.collectAsStateWithLifecycle()
+    val themePerformance by viewModel.themePerformance.collectAsStateWithLifecycle()
+    val activePuzzle by viewModel.activePuzzle.collectAsStateWithLifecycle()
+    val isLoadingPuzzle by viewModel.isLoadingPuzzle.collectAsStateWithLifecycle()
+    val noMatchingPuzzles by viewModel.noMatchingPuzzles.collectAsStateWithLifecycle()
+    val showRefreshBanner by viewModel.showRefreshBanner.collectAsStateWithLifecycle()
+    val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
+
+    // The download shows a progress notification; ask for permission to post it first (Android
+    // 13+). The download starts whatever the answer.
+    val context = LocalContext.current
+    var pendingDownloadIsRefresh by remember { mutableStateOf(false) }
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { viewModel.startDownload(pendingDownloadIsRefresh) }
+    val startDownload: (Boolean) -> Unit = { isRefresh ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingDownloadIsRefresh = isRefresh
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.startDownload(isRefresh)
+        }
+    }
+
+    BackHandler(enabled = destination != AppDestination.PLAY) {
+        viewModel.selectDestination(AppDestination.PLAY)
+    }
+
+    val refreshBadgeVisible = preferences.isRefreshDue() && stats.totalCount > 0
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useNavRail = maxWidth >= 720.dp
+
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            bottomBar = {
+                if (!useNavRail) {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        BottomNavItems(
+                            current = destination,
+                            refreshBadgeVisible = refreshBadgeVisible,
+                            onSelect = viewModel::selectDestination
+                        )
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (useNavRail) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        RailNavItems(
+                            current = destination,
+                            refreshBadgeVisible = refreshBadgeVisible,
+                            onSelect = viewModel::selectDestination
+                        )
+                    }
+                }
+
+                when (destination) {
+                    AppDestination.PLAY -> {
+                        PuzzlePlayScreen(
+                            stats = stats,
+                            preferences = preferences,
+                            activePuzzle = activePuzzle,
+                            isLoadingPuzzle = isLoadingPuzzle,
+                            noMatchingPuzzles = noMatchingPuzzles,
+                            showRefreshBanner = showRefreshBanner,
+                            downloadProgress = downloadProgress,
+                            onSquareTap = viewModel::onSquareTapped,
+                            onPieceDrag = viewModel::onPieceDragged,
+                            onPromotionSelected = viewModel::onPromotionSelected,
+                            onDismissPromotion = viewModel::dismissPromotionPicker,
+                            onRequestHint = viewModel::requestHint,
+                            onRevealSolution = viewModel::revealSolution,
+                            onRetryPuzzle = viewModel::retryCurrentPuzzle,
+                            onNextPuzzle = { viewModel.loadNextPuzzle() },
+                            onStepBack = viewModel::stepHistoryBack,
+                            onStepForward = viewModel::stepHistoryForward,
+                            onJumpToPly = viewModel::jumpToPly,
+                            onResetFilters = viewModel::resetFiltersAndPlay,
+                            onStartDownload = startDownload,
+                            onStopDownload = viewModel::stopDownload,
+                            onDismissRefreshBanner = viewModel::dismissRefreshBanner,
+                            onOpenLibrary = { viewModel.selectDestination(AppDestination.LIBRARY) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    AppDestination.TOPICS -> {
+                        FilterCatalogScreen(
+                            preferences = preferences,
+                            ratingBounds = ratingBounds,
+                            themeCounts = themeCounts,
+                            matchingUnsolvedCount = draftMatchingCount,
+                            onDraftChanged = viewModel::updateDraftFilter,
+                            onUpdateFilters = viewModel::applyFilters,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    AppDestination.DASHBOARD -> {
+                        DashboardScreen(
+                            preferences = preferences,
+                            stats = stats,
+                            solvedHistoryCount = solvedHistoryCount,
+                            ratingHistory = ratingHistory,
+                            themePerformance = themePerformance,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    AppDestination.LIBRARY -> {
+                        DatabaseSyncScreen(
+                            stats = stats,
+                            solvedHistoryCount = solvedHistoryCount,
+                            preferences = preferences,
+                            downloadProgress = downloadProgress,
+                            onStartDownload = startDownload,
+                            onStopDownload = viewModel::stopDownload,
+                            onSelectBoardStyle = viewModel::setBoardStyle,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val appNavDestinations = listOf(
+    Triple(AppDestination.PLAY, R.string.nav_play, Icons.Filled.Extension to Icons.Outlined.Extension),
+    Triple(AppDestination.TOPICS, R.string.nav_topics, Icons.Filled.Tune to Icons.Outlined.Tune),
+    Triple(AppDestination.DASHBOARD, R.string.nav_dashboard, Icons.Filled.Insights to Icons.Outlined.Insights),
+    Triple(AppDestination.LIBRARY, R.string.nav_library, Icons.Filled.CloudDownload to Icons.Outlined.CloudDownload)
+)
+
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.BottomNavItems(
+    current: AppDestination,
+    refreshBadgeVisible: Boolean,
+    onSelect: (AppDestination) -> Unit
+) {
+    appNavDestinations.forEach { (dest, labelRes, icons) ->
+        val selected = current == dest
+        NavigationBarItem(
+            selected = selected,
+            onClick = { onSelect(dest) },
+            icon = {
+                if (dest == AppDestination.LIBRARY && refreshBadgeVisible) {
+                    BadgedBox(badge = { Badge() }) {
+                        Icon(
+                            imageVector = if (selected) icons.first else icons.second,
+                            contentDescription = stringResource(labelRes)
+                        )
+                    }
+                } else {
+                    Icon(
+                        imageVector = if (selected) icons.first else icons.second,
+                        contentDescription = stringResource(labelRes)
+                    )
+                }
+            },
+            label = { Text(stringResource(labelRes)) },
+            modifier = Modifier.testTag("nav_${dest.name.lowercase()}")
+        )
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.ColumnScope.RailNavItems(
+    current: AppDestination,
+    refreshBadgeVisible: Boolean,
+    onSelect: (AppDestination) -> Unit
+) {
+    appNavDestinations.forEach { (dest, labelRes, icons) ->
+        val selected = current == dest
+        NavigationRailItem(
+            selected = selected,
+            onClick = { onSelect(dest) },
+            icon = {
+                if (dest == AppDestination.LIBRARY && refreshBadgeVisible) {
+                    BadgedBox(badge = { Badge() }) {
+                        Icon(
+                            imageVector = if (selected) icons.first else icons.second,
+                            contentDescription = stringResource(labelRes)
+                        )
+                    }
+                } else {
+                    Icon(
+                        imageVector = if (selected) icons.first else icons.second,
+                        contentDescription = stringResource(labelRes)
+                    )
+                }
+            },
+            label = { Text(stringResource(labelRes)) },
+            modifier = Modifier.testTag("nav_${dest.name.lowercase()}")
+        )
+    }
+}

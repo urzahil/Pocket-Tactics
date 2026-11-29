@@ -1,0 +1,61 @@
+package rocks.urzahil.pockettactics.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+import rocks.urzahil.pockettactics.chess.PieceColor
+import rocks.urzahil.pockettactics.testing.SamplePuzzles
+
+class LichessCsvParserTest {
+
+    @Test
+    fun `skips the header, blank lines and malformed rows`() {
+        assertNull(LichessCsvParser.parseLine(SamplePuzzles.HEADER))
+        assertNull(LichessCsvParser.parseLine("   "))
+        assertNull(LichessCsvParser.parseLine("abc,fen,e2e4 e7e5,notANumber,1,1,1,fork"))
+        assertNull("too few columns", LichessCsvParser.parseLine("abc,fen,e2e4 e7e5"))
+        assertNull("needs a setup move and a reply", LichessCsvParser.parseLine("abc,fen,e2e4,1500,1,1,1,fork"))
+        assertNull("needs an id", LichessCsvParser.parseLine(",fen,e2e4 e7e5,1500,1,1,1,fork"))
+    }
+
+    @Test
+    fun `parses a row, tags the import and de-duplicates themes`() {
+        val (puzzle, themes) = requireNotNull(
+            LichessCsvParser.parseLine(
+                "abc,8/8/8/8/8/8/8/K6k b - - 0 1,e2e4 e7e5,1500,80,90,12,fork fork pin,https://x,Sicilian",
+                importId = 42L
+            )
+        )
+        assertEquals("abc", puzzle.id)
+        assertEquals(1500, puzzle.rating)
+        assertEquals(42L, puzzle.importId)
+        assertEquals("Sicilian", puzzle.openingTags)
+        assertEquals(listOf("fork", "pin"), themes.map { it.theme })
+        assertEquals(PieceColor.WHITE, puzzle.playerColor())
+    }
+
+    @Test
+    fun `handles quoted fields with commas and escaped quotes`() {
+        val (puzzle, _) = requireNotNull(
+            LichessCsvParser.parseLine(
+                "abc,fen,e2e4 e7e5,1500,80,90,12,fork,https://x,\"Opening, \"\"Main\"\" Line\""
+            )
+        )
+        assertEquals("Opening, \"Main\" Line", puzzle.openingTags)
+    }
+
+    @Test
+    fun `missing optional numbers fall back to defaults`() {
+        val (puzzle, themes) = requireNotNull(LichessCsvParser.parseLine("abc,fen,e2e4 e7e5,1500,,,,"))
+        assertEquals(75, puzzle.ratingDeviation)
+        assertEquals(0, puzzle.popularity)
+        assertEquals(emptyList<PuzzleThemeEntity>(), themes)
+        assertEquals("tactics", puzzle.primaryThemeKey())
+    }
+
+    @Test
+    fun `primary theme prefers tactical motifs over phase tags`() {
+        val (puzzle, _) = SamplePuzzles.parse(SamplePuzzles.FORK_ROW)
+        assertEquals("fork", puzzle.primaryThemeKey())
+    }
+}

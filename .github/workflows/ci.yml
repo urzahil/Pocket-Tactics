@@ -1,0 +1,95 @@
+name: CI
+
+# Runs the unit tests and lint and builds a debug APK on every push to main and every pull request.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # Maven Central rate-limits the shared runners (HTTP 429); resolve Gradle dependencies and
+      # Robolectric's android-all jars through Google's mirror first (see settings.gradle.kts and
+      # app/build.gradle.kts). Gradle falls back to Maven Central when it lacks an artifact.
+      MAVEN_CENTRAL_MIRROR: https://maven-central.storage-download.googleapis.com/maven2
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # Robolectric needs Java 21 to run the unit tests against Android SDK 36.
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          # A failed build only touches part of the dependencies; do not purge the rest from the cache.
+          cache-cleanup: on-success
+
+      # Robolectric downloads android-all jars into ~/.m2 at test time; keep them between runs.
+      - name: Cache Robolectric jars
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+
+      # debug.keystore is gitignored, but the debug signing config points at it.
+      - name: Create throwaway debug keystore
+        run: |
+          keytool -genkeypair -keystore debug.keystore \
+            -storepass android -keypass android -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: Unit tests, lint and debug build
+        run: |
+          # Retry only when the output shows a download problem; any other failure fails immediately.
+          log="$RUNNER_TEMP/gradle-attempt.log"
+          for attempt in 1 2 3; do
+            set +e
+            ./gradlew testDebugUnitTest lintDebug assembleDebug --stacktrace 2>&1 | tee "$log"
+            status=${PIPESTATUS[0]}
+            set -e
+            if [ "$status" -eq 0 ]; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ] && grep -qE 'Too Many Requests|status code 429|MavenArtifactFetcher|Could not (GET|HEAD|resolve)' "$log"; then
+              echo "::warning::Gradle attempt $attempt failed on a download error; retrying in $((attempt * 45))s."
+              sleep $((attempt * 45))
+            else
+              exit "$status"
+            fi
+          done
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: PocketTactics-debug-${{ github.run_number }}
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-reports
+          path: |
+            app/build/reports/tests/
+            app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
