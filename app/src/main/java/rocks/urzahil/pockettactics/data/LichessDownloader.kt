@@ -74,7 +74,7 @@ class LichessDownloader(
         } else {
             "Downloading archive…"
         }
-        onProgress(DownloadProgress(isRunning = true, statusText = "Connecting to Lichess database…"))
+        onProgress(DownloadProgress(isRunning = true, statusText = "Connecting to database…"))
 
         val request = Request.Builder()
             .url(archiveUrl)
