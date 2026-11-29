@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Auto Backup on Android 11 and lower. The puzzle database holds the whole Lichess catalog,
-     far over the 25 MB backup quota, and a backup over the quota is skipped entirely. Leave it
-     out so preferences (rating, streaks, filters) are still backed up; the catalog can be
-     downloaded again. -->
+<!-- Auto Backup on Android 11 and lower. The puzzle catalog (pocket_tactics.db) holds the whole
+     Lichess archive, far over the 25 MB backup quota, and a backup over the quota is skipped
+     entirely. Leave it out: it can be downloaded again. The user's progress (user_progress.db:
+     solved puzzles and rating history) and preferences (rating, streaks, filters) stay small
+     and are backed up, so a restore keeps the rating and the history that explains it. -->
 <full-backup-content>
     <exclude domain="database" path="pocket_tactics.db" />
     <exclude domain="database" path="pocket_tactics.db-wal" />

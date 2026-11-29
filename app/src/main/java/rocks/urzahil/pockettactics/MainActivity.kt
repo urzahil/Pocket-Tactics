@@ -74,8 +74,6 @@ fun PocketTacticsApp(viewModel: MainViewModel = viewModel(factory = MainViewMode
     val stats by viewModel.stats.collectAsStateWithLifecycle()
     val solvedHistoryCount by viewModel.solvedHistoryCount.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
-    val ratingHistory by viewModel.ratingHistory.collectAsStateWithLifecycle()
-    val themePerformance by viewModel.themePerformance.collectAsStateWithLifecycle()
     val activePuzzle by viewModel.activePuzzle.collectAsStateWithLifecycle()
     val isLoadingPuzzle by viewModel.isLoadingPuzzle.collectAsStateWithLifecycle()
     val noMatchingPuzzles by viewModel.noMatchingPuzzles.collectAsStateWithLifecycle()
@@ -193,11 +191,18 @@ fun PocketTacticsApp(viewModel: MainViewModel = viewModel(factory = MainViewMode
                     }
 
                     AppDestination.DASHBOARD -> {
+                        // Collected only here, like the Topics queries above.
+                        val historySummary by viewModel.historySummary.collectAsStateWithLifecycle()
+                        val recentHistory by viewModel.recentHistory.collectAsStateWithLifecycle()
+                        val ratingCurve by viewModel.ratingCurve.collectAsStateWithLifecycle()
+                        val themePerformance by viewModel.themePerformance.collectAsStateWithLifecycle()
                         DashboardScreen(
                             preferences = preferences,
                             stats = stats,
                             solvedHistoryCount = solvedHistoryCount,
-                            ratingHistory = ratingHistory,
+                            historySummary = historySummary,
+                            recentHistory = recentHistory,
+                            ratingCurve = ratingCurve,
                             themePerformance = themePerformance,
                             modifier = Modifier.weight(1f)
                         )

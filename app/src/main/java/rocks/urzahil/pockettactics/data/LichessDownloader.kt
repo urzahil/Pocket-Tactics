@@ -1,5 +1,6 @@
 package rocks.urzahil.pockettactics.data
 
+import android.database.sqlite.SQLiteFullException
 import com.github.luben.zstd.ZstdInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +44,23 @@ data class DownloadProgress(
         }
 }
 
+/** The solved puzzles, as recorded in the user's progress database. */
+interface SolvedLedger {
+    /** Which of [puzzleIds] are solved; called with at most [PuzzleDao.MAX_IDS_PER_STATEMENT] ids. */
+    suspend fun solvedAmong(puzzleIds: List<String>): Set<String>
+
+    suspend fun allSolvedIds(): List<String>
+
+    companion object {
+        fun of(dao: ProgressDao): SolvedLedger = object : SolvedLedger {
+            override suspend fun solvedAmong(puzzleIds: List<String>): Set<String> =
+                dao.solvedAmong(puzzleIds).toSet()
+
+            override suspend fun allSolvedIds(): List<String> = dao.allSolvedIds()
+        }
+    }
+}
+
 /**
  * Downloads the Lichess puzzle archive to [archiveDir], then imports it into Room.
  *
@@ -52,6 +70,7 @@ data class DownloadProgress(
  */
 class LichessDownloader(
     private val puzzleDao: PuzzleDao,
+    private val solvedLedger: SolvedLedger,
     private val archiveDir: File,
     private val okHttpClient: OkHttpClient = defaultClient(),
     private val archiveUrl: String = LICHESS_PUZZLE_DB_URL,
@@ -60,7 +79,11 @@ class LichessDownloader(
     private val retryDelayMs: (attempt: Int) -> Long = { attempt -> minOf(2_000L shl (attempt - 1), 30_000L) },
     private val freeSpace: (File) -> Long = { it.usableSpace },
     /** Shrinks the database's write-ahead log after an import has written through it. */
-    private val compactLog: () -> Unit = {}
+    private val compactLog: () -> Unit = {},
+    /** Bytes the catalog database already takes on disk, which an import reuses. */
+    private val catalogBytes: () -> Long = { 0L },
+    /** Whether [Throwable] means the database could not grow because storage is full. */
+    private val isStorageFull: (Throwable) -> Boolean = { it is SQLiteFullException }
 ) {
 
     companion object {
@@ -75,8 +98,15 @@ class LichessDownloader(
         /** A finished archive left by an import that did not complete is reused for this long. */
         internal const val COMPLETE_ARCHIVE_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
 
-        /** Room kept free beyond the archive itself, for the database to grow while importing. */
-        internal const val SPACE_MARGIN_BYTES = 64L * 1024 * 1024
+        /**
+         * Size of the imported catalog per byte of compressed archive. Measured on the November
+         * 2026 archive: 310 MB for 6.1 million puzzles, which import to about 549 bytes each
+         * (puzzles 206, their themes and the two theme indexes 301, the other indexes 41).
+         */
+        internal const val CATALOG_BYTES_PER_ARCHIVE_BYTE = 11L
+
+        /** Room kept free beyond the estimated catalog, for the write-ahead log and the like. */
+        internal const val SPACE_MARGIN_BYTES = 128L * 1024 * 1024
 
         private const val PROGRESS_INTERVAL_MS = 150L
         private const val ARCHIVE_FILE = "lichess_db_puzzle.csv.zst.part"
@@ -118,7 +148,15 @@ class LichessDownloader(
 
         val totalBytes = downloadArchive(onProgress)
 
+        // A finished archive kept from an earlier run skips the download's own check.
+        val importNeeds = importSpaceNeeded(totalBytes)
+        val freeBeforeImport = freeSpace(archiveDir)
+        if (freeBeforeImport < importNeeds) {
+            throw PermanentDownloadException(notEnoughStorage(importNeeds, freeBeforeImport))
+        }
+
         var importedCount = 0
+        var completed = false
         try {
             val importingText = if (isRefresh) {
                 "Refreshing catalog (solved progress preserved)…"
@@ -142,6 +180,15 @@ class LichessDownloader(
                 // A complete archive that cannot be read is corrupt; download it again next time.
                 deleteArchive()
                 throw e
+            } catch (e: Exception) {
+                if (e is CancellationException || !isStorageFull(e)) throw e
+                // Free the archive's space too, so a full phone recovers; a retry downloads it again
+                // and reuses the rows imported so far.
+                deleteArchive()
+                val needed = totalBytes + importSpaceNeeded(totalBytes)
+                throw PermanentDownloadException(
+                    "Storage ran out while importing puzzles. " + notEnoughStorage(needed, freeSpace(archiveDir))
+                ).apply { initCause(e) }
             }
 
             if (importedCount > 0) {
@@ -156,13 +203,20 @@ class LichessDownloader(
                 puzzleDao.pruneCatalogToImport(importId)
             }
             deleteArchive()
+            completed = true
         } finally {
-            // Batches already keep solved flags; this is a cheap safety net. NonCancellable because
-            // after a cancelled download a plain suspend call would throw immediately.
+            // Batches already keep solved flags; this catches puzzles solved while their batch was
+            // being written. NonCancellable because after a cancelled download a plain suspend
+            // call would throw immediately.
             if (importedCount > 0) {
                 withContext(NonCancellable) {
-                    puzzleDao.syncSolvedFlagsFromHistory()
-                    compactLog()
+                    try {
+                        puzzleDao.markAllSolved(solvedLedger.allSolvedIds())
+                        compactLog()
+                    } catch (e: Exception) {
+                        // Do not hide the failure that is already on its way out.
+                        if (completed) throw e
+                    }
                 }
             }
         }
@@ -269,13 +323,13 @@ class LichessDownloader(
             }
 
             if (meta.totalBytes > 0L) {
-                val needed = meta.totalBytes - startAt + SPACE_MARGIN_BYTES
+                // The archive's rest, then room for the import that follows it.
+                val needed = meta.totalBytes - startAt + importSpaceNeeded(meta.totalBytes)
                 // Starting over overwrites the saved part, so its space counts as free.
                 val reclaimed = if (startAt == 0L) archiveFile.length() else 0L
-                if (freeSpace(archiveDir) < needed - reclaimed) {
-                    throw PermanentDownloadException(
-                        "Not enough free storage: %,d MB needed.".format(needed / (1024 * 1024))
-                    )
+                val free = freeSpace(archiveDir)
+                if (free < needed - reclaimed) {
+                    throw PermanentDownloadException(notEnoughStorage(needed - reclaimed, free))
                 }
             }
             // Resuming needs a validator and a known size; without them the part is not kept.
@@ -316,6 +370,21 @@ class LichessDownloader(
         }
     }
 
+    /**
+     * Free storage an import of an archive of [archiveBytes] needs: the catalog it builds, less
+     * what the catalog already takes, since a refresh rewrites rows in place.
+     */
+    private fun importSpaceNeeded(archiveBytes: Long): Long =
+        (archiveBytes * CATALOG_BYTES_PER_ARCHIVE_BYTE - catalogBytes()).coerceAtLeast(0L) + SPACE_MARGIN_BYTES
+
+    private fun notEnoughStorage(neededBytes: Long, freeBytes: Long): String =
+        "Not enough free storage: %,d MB needed, %,d MB free.".format(
+            neededBytes.toMegabytes(),
+            freeBytes / (1024 * 1024)
+        )
+
+    private fun Long.toMegabytes(): Long = (this + (1024 * 1024 - 1)) / (1024 * 1024)
+
     private fun contentRangeStart(response: Response): Long? =
         response.header("Content-Range")
             ?.let { Regex("""bytes (\d+)-\d+/\d+""").find(it) }
@@ -351,10 +420,19 @@ class LichessDownloader(
         var importedCount = 0
         val puzzleBatch = ArrayList<PuzzleEntity>(BATCH_SIZE)
         val themeBatch = ArrayList<PuzzleThemeEntity>(BATCH_SIZE * 4)
+        // Puzzle ids are unique in the archive, so rows written into an empty catalog have no
+        // older themes to remove.
+        val replaceThemes = puzzleDao.hasAnyPuzzle()
 
         suspend fun flush() {
             if (puzzleBatch.isEmpty()) return
-            puzzleDao.insertBatchWithThemes(puzzleBatch.toList(), themeBatch.toList())
+            val solved = solvedLedger.solvedAmong(puzzleBatch.map { it.id })
+            val puzzles = if (solved.isEmpty()) {
+                puzzleBatch.toList()
+            } else {
+                puzzleBatch.map { if (it.id in solved) it.copy(isSolved = true) else it }
+            }
+            puzzleDao.insertBatchWithThemes(puzzles, themeBatch.toList(), replaceThemes)
             importedCount += puzzleBatch.size
             puzzleBatch.clear()
             themeBatch.clear()

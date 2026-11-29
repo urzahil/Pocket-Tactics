@@ -51,6 +51,8 @@ import androidx.compose.ui.unit.dp
 import rocks.urzahil.pockettactics.R
 import rocks.urzahil.pockettactics.data.DatabaseStats
 import rocks.urzahil.pockettactics.data.EloRatingCalculator
+import rocks.urzahil.pockettactics.data.HistorySummary
+import rocks.urzahil.pockettactics.data.RatingCurve
 import rocks.urzahil.pockettactics.data.RatingHistoryEntity
 import rocks.urzahil.pockettactics.data.ThemeFormatter
 import rocks.urzahil.pockettactics.data.ThemePerformanceStats
@@ -68,24 +70,19 @@ fun DashboardScreen(
     preferences: UserPreferences,
     stats: DatabaseStats,
     solvedHistoryCount: Int,
-    ratingHistory: List<RatingHistoryEntity>,
+    historySummary: HistorySummary,
+    recentHistory: List<RatingHistoryEntity>,
+    ratingCurve: RatingCurve,
     themePerformance: List<ThemePerformanceStats>,
     modifier: Modifier = Modifier
 ) {
-    val totalAttempts = ratingHistory.size
-    val cleanSolves = remember(ratingHistory) { ratingHistory.count { it.solvedCleanly } }
-    val accuracyPercent = remember(totalAttempts, cleanSolves) {
-        if (totalAttempts > 0) ((cleanSolves * 100.0) / totalAttempts).roundToInt() else 0
-    }
-    val hardestSolved = remember(ratingHistory) {
-        ratingHistory.filter { it.solvedCleanly }.maxOfOrNull { it.puzzleRating }
-    }
-    val avgSolvedRating = remember(ratingHistory) {
-        val clean = ratingHistory.filter { it.solvedCleanly }
-        if (clean.isEmpty()) null else clean.map { it.puzzleRating }.average().roundToInt()
-    }
+    val totalAttempts = historySummary.attempts
+    val cleanSolves = historySummary.cleanSolves
+    val accuracyPercent = historySummary.accuracyPercent
+    val hardestSolved = historySummary.hardestSolved
+    val avgSolvedRating = historySummary.avgSolvedRating
     val netChange = preferences.userRating - EloRatingCalculator.INITIAL_RATING
-    val recentEntries = remember(ratingHistory) { ratingHistory.takeLast(10).reversed() }
+    val recentEntries = recentHistory
 
     Column(
         modifier = modifier
@@ -247,7 +244,7 @@ fun DashboardScreen(
 
         // Rating Over Time Chart Card
         RatingTrajectoryCard(
-            history = ratingHistory,
+            curve = ratingCurve,
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 640.dp)
@@ -394,7 +391,7 @@ fun DashboardScreen(
 
 @Composable
 private fun RatingTrajectoryCard(
-    history: List<RatingHistoryEntity>,
+    curve: RatingCurve,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -415,9 +412,9 @@ private fun RatingTrajectoryCard(
                     text = stringResource(R.string.rating_over_time_title),
                     style = MaterialTheme.typography.titleMedium
                 )
-                if (history.isNotEmpty()) {
+                if (curve.attempts > 0) {
                     Text(
-                        text = "${history.size} puzzles",
+                        text = "${curve.attempts} puzzles",
                         fontFamily = JetBrainsMonoFontFamily,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -425,7 +422,7 @@ private fun RatingTrajectoryCard(
                 }
             }
 
-            if (history.isEmpty()) {
+            if (curve.points.isEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -450,13 +447,9 @@ private fun RatingTrajectoryCard(
                     )
                 }
             } else {
-                // Build series starting from initial ratingBefore followed by each ratingAfter
-                val points = remember(history) {
-                    val list = ArrayList<Int>(history.size + 1)
-                    list.add(history.first().ratingBefore)
-                    history.forEach { list.add(it.ratingAfter) }
-                    list
-                }
+                // The rating before the first attempt, then after each one, thinned to a few
+                // hundred points at most.
+                val points = curve.points
                 val rawMin = points.minOrNull() ?: 1400
                 val rawMax = points.maxOrNull() ?: 1600
                 val pad = maxOf(25, ((rawMax - rawMin) * 0.2f).roundToInt())

@@ -32,12 +32,15 @@ import rocks.urzahil.pockettactics.data.DownloadProgress
 import rocks.urzahil.pockettactics.data.EloRatingCalculator
 import rocks.urzahil.pockettactics.data.LichessDownloader
 import rocks.urzahil.pockettactics.data.PreferencesStore
+import rocks.urzahil.pockettactics.data.ProgressDatabase
 import rocks.urzahil.pockettactics.data.PuzzleRepository
 import rocks.urzahil.pockettactics.data.RatingBounds
 import rocks.urzahil.pockettactics.data.RatingFilter
+import rocks.urzahil.pockettactics.data.SolvedLedger
 import rocks.urzahil.pockettactics.download.DownloadController
 import rocks.urzahil.pockettactics.testing.SamplePuzzles
 import rocks.urzahil.pockettactics.testing.inMemoryDatabase
+import rocks.urzahil.pockettactics.testing.inMemoryProgressDatabase
 import rocks.urzahil.pockettactics.testing.InMemoryPreferencesDataStore
 
 /**
@@ -50,6 +53,7 @@ class MainViewModelTest {
 
     private val dispatcher = StandardTestDispatcher()
     private lateinit var db: AppDatabase
+    private lateinit var progressDb: ProgressDatabase
     private val downloads = FakeDownloadController()
 
     @Before
@@ -57,11 +61,13 @@ class MainViewModelTest {
         Dispatchers.setMain(dispatcher)
         // Room runs its queries on the test dispatcher, so virtual time drives everything.
         db = inMemoryDatabase(queryContext = dispatcher)
+        progressDb = inMemoryProgressDatabase(queryContext = dispatcher)
     }
 
     @After
     fun tearDown() {
         db.close()
+        progressDb.close()
         Dispatchers.resetMain()
     }
 
@@ -72,10 +78,16 @@ class MainViewModelTest {
         val dao = db.puzzleDao()
         val parsed = rows.map { SamplePuzzles.parse(it) }
         dao.insertBatchWithThemes(parsed.map { it.first }, parsed.flatMap { it.second })
+        val progressDao = progressDb.progressDao()
         val repository = PuzzleRepository(
             puzzleDao = dao,
+            progressDao = progressDao,
             preferencesStore = PreferencesStore(InMemoryPreferencesDataStore()),
-            downloader = LichessDownloader(dao, archiveDir = createTempDirectory("archive").toFile())
+            downloader = LichessDownloader(
+                dao,
+                SolvedLedger.of(progressDao),
+                archiveDir = createTempDirectory("archive").toFile()
+            )
         )
         val vm = MainViewModel(repository, downloads)
         advanceUntilIdle() // loads the first puzzle and plays the opponent's setup move
@@ -83,6 +95,9 @@ class MainViewModelTest {
     }
 
     private fun MainViewModel.play(from: String, to: String) = onPieceDragged(sq(from), sq(to))
+
+    /** Every rated attempt, oldest first. */
+    private suspend fun ratedAttempts() = progressDb.progressDao().observeRecentHistory(1000).first().reversed()
 
     @Test
     fun `loads a puzzle and plays the opponent's setup move`() = runTest(dispatcher) {
@@ -109,7 +124,7 @@ class MainViewModelTest {
         assertEquals(listOf("Bxg3", "Rxe7", "Qb1+", "Nc1", "Qxc1+", "Qxc1"), state.moveHistorySan)
         assertTrue(state.lastRatingDelta!! > 0)
         assertEquals(1, repository.statsFlow.first().solvedCount)
-        val history = repository.ratingHistoryFlow.first().single()
+        val history = ratedAttempts().single()
         assertTrue(history.solvedCleanly)
         assertTrue(repository.preferencesFlow.first().userRating > EloRatingCalculator.INITIAL_RATING)
     }
@@ -136,13 +151,13 @@ class MainViewModelTest {
         while (vm.activePuzzle.value!!.puzzle.id != "00008") {
             vm.loadNextPuzzle(); advanceUntilIdle()
         }
-        val ratedBefore = repository.ratingHistoryFlow.first().size
+        val ratedBefore = ratedAttempts().size
 
         vm.play("h2", "g3")
         vm.loadNextPuzzle()
         advanceUntilIdle()
 
-        val history = repository.ratingHistoryFlow.first()
+        val history = ratedAttempts()
         assertEquals(ratedBefore + 1, history.size)
         assertFalse(history.last().solvedCleanly)
         assertEquals("00008", history.last().puzzleId)
@@ -154,7 +169,7 @@ class MainViewModelTest {
         val (vm, repository) = newViewModel()
         vm.loadNextPuzzle()
         advanceUntilIdle()
-        assertEquals(0, repository.ratingHistoryFlow.first().size)
+        assertEquals(0, ratedAttempts().size)
     }
 
     @Test
@@ -164,14 +179,14 @@ class MainViewModelTest {
 
             vm.play("h2", "g3")
             vm.retryCurrentPuzzle(); advanceUntilIdle()
-            assertEquals(1, repository.ratingHistoryFlow.first().size)
+            assertEquals(1, ratedAttempts().size)
 
             vm.play("e6", "e7"); advanceUntilIdle()
             vm.play("b3", "c1"); advanceUntilIdle()
             vm.play("h6", "c1"); advanceUntilIdle()
 
             assertEquals(PuzzlePlayStatus.SOLVED, vm.activePuzzle.value!!.status)
-            assertEquals(1, repository.ratingHistoryFlow.first().size)
+            assertEquals(1, ratedAttempts().size)
             assertEquals(1, repository.statsFlow.first().solvedCount)
         }
 
@@ -217,7 +232,7 @@ class MainViewModelTest {
         assertEquals(6, state.moveHistorySan.size)
         assertTrue(state.lastRatingDelta!! < 0)
         assertEquals(0, repository.statsFlow.first().solvedCount)
-        assertFalse(repository.ratingHistoryFlow.first().single().solvedCleanly)
+        assertFalse(ratedAttempts().single().solvedCleanly)
     }
 
     @Test

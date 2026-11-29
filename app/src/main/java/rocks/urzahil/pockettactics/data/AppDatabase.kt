@@ -7,14 +7,16 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
+/**
+ * The Lichess puzzle catalog. Everything here can be downloaded again, so it is left out of cloud
+ * backups and may be rebuilt from scratch; the user's own progress lives in [ProgressDatabase].
+ */
 @Database(
     entities = [
         PuzzleEntity::class,
-        PuzzleThemeEntity::class,
-        SolvedPuzzleEntity::class,
-        RatingHistoryEntity::class
+        PuzzleThemeEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -78,7 +80,68 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        internal val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+        /**
+         * Moves the solved ledger and the rating history into [ProgressDatabase], then drops them
+         * here. The copy commits in the other database first; if this migration then fails, the
+         * next start copies the same rows again, which the ignore-on-conflict inserts skip.
+         */
+        internal fun migration4To5(progressDao: () -> ProgressDao) = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val dao = progressDao()
+                db.query(
+                    "SELECT puzzleId, solvedAtEpochMs, mistakes, usedHint, rating FROM solved_puzzles"
+                ).use { c ->
+                    val batch = ArrayList<SolvedPuzzleEntity>(MOVE_BATCH_SIZE)
+                    while (c.moveToNext()) {
+                        batch += SolvedPuzzleEntity(
+                            puzzleId = c.getString(0),
+                            solvedAtEpochMs = c.getLong(1),
+                            mistakes = c.getInt(2),
+                            usedHint = c.getInt(3) != 0,
+                            rating = c.getInt(4)
+                        )
+                        if (batch.size >= MOVE_BATCH_SIZE) {
+                            dao.insertMovedSolvedRecords(batch.toList())
+                            batch.clear()
+                        }
+                    }
+                    if (batch.isNotEmpty()) dao.insertMovedSolvedRecords(batch)
+                }
+                db.query(
+                    "SELECT id, puzzleId, timestampEpochMs, ratingBefore, ratingAfter, ratingDelta, " +
+                        "puzzleRating, solvedCleanly, usedHint, mistakes, primaryTheme FROM rating_history"
+                ).use { c ->
+                    val batch = ArrayList<RatingHistoryEntity>(MOVE_BATCH_SIZE)
+                    while (c.moveToNext()) {
+                        batch += RatingHistoryEntity(
+                            id = c.getLong(0),
+                            puzzleId = c.getString(1),
+                            timestampEpochMs = c.getLong(2),
+                            ratingBefore = c.getInt(3),
+                            ratingAfter = c.getInt(4),
+                            ratingDelta = c.getInt(5),
+                            puzzleRating = c.getInt(6),
+                            solvedCleanly = c.getInt(7) != 0,
+                            usedHint = c.getInt(8) != 0,
+                            mistakes = c.getInt(9),
+                            primaryTheme = c.getString(10)
+                        )
+                        if (batch.size >= MOVE_BATCH_SIZE) {
+                            dao.insertMovedRatingHistory(batch.toList())
+                            batch.clear()
+                        }
+                    }
+                    if (batch.isNotEmpty()) dao.insertMovedRatingHistory(batch)
+                }
+                db.execSQL("DROP TABLE IF EXISTS `solved_puzzles`")
+                db.execSQL("DROP TABLE IF EXISTS `rating_history`")
+            }
+        }
+
+        private const val MOVE_BATCH_SIZE = 500
+
+        internal fun allMigrations(progressDao: () -> ProgressDao): Array<Migration> =
+            arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, migration4To5(progressDao))
 
         /**
          * Largest size the write-ahead log is cut back to after a checkpoint. An import writes
@@ -92,14 +155,21 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        fun getInstance(context: Context): AppDatabase {
+        const val FILE_NAME = "pocket_tactics.db"
+
+        /**
+         * [progressDao] receives the progress moved out of databases older than version 5. The
+         * destructive fallback is safe here: from version 5 on this database holds only the
+         * catalog, which can be downloaded again.
+         */
+        fun getInstance(context: Context, progressDao: () -> ProgressDao): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
-                    "pocket_tactics.db"
+                    FILE_NAME
                 )
-                    .addMigrations(*ALL_MIGRATIONS)
+                    .addMigrations(*allMigrations(progressDao))
                     .addCallback(limitWalSize)
                     .fallbackToDestructiveMigration(dropAllTables = false)
                     .build()

@@ -16,12 +16,9 @@ object LichessCsvParser {
         val fen = cols[1].trim()
         val moves = cols[2].trim()
         val rating = cols[3].trim().toIntOrNull() ?: return null
-        val ratingDeviation = cols[4].trim().toIntOrNull() ?: 75
-        val popularity = cols[5].trim().toIntOrNull() ?: 0
-        val nbPlays = cols[6].trim().toIntOrNull() ?: 0
+        // Columns 4-6 (RatingDeviation, Popularity, NbPlays) and 9 (OpeningTags) are not used.
         val themes = cols[7].trim()
         val gameUrl = cols.getOrNull(8)?.trim().orEmpty()
-        val openingTags = cols.getOrNull(9)?.trim().orEmpty()
 
         // Must have a valid puzzle ID, FEN, and at least opponent setup move + 1 player reply
         if (id.isEmpty() || fen.isEmpty()) return null
@@ -32,12 +29,8 @@ object LichessCsvParser {
             fen = fen,
             moves = moves,
             rating = rating,
-            ratingDeviation = ratingDeviation,
-            popularity = popularity,
-            nbPlays = nbPlays,
             themes = themes,
             gameUrl = gameUrl,
-            openingTags = openingTags,
             isSolved = false,
             importId = importId
         )

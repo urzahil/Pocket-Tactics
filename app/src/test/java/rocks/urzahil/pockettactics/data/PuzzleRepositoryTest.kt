@@ -8,20 +8,36 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
+import org.robolectric.ParameterizedRobolectricTestRunner
 import rocks.urzahil.pockettactics.testing.InMemoryPreferencesDataStore
 import rocks.urzahil.pockettactics.testing.SamplePuzzles
 import rocks.urzahil.pockettactics.testing.inMemoryDatabase
+import rocks.urzahil.pockettactics.testing.inMemoryProgressDatabase
 import kotlin.random.Random
 
-@RunWith(RobolectricTestRunner::class)
-class PuzzleRepositoryTest {
+/**
+ * Runs every case twice: once with filters treated as dense (the rowid walk) and once as sparse
+ * (the index lookups), since the three sample puzzles would otherwise always count as sparse.
+ */
+@RunWith(ParameterizedRobolectricTestRunner::class)
+class PuzzleRepositoryTest(private val sparseMatchCap: Int) {
+
+    companion object {
+        @JvmStatic
+        @ParameterizedRobolectricTestRunner.Parameters(name = "sparse below {0} matches")
+        fun caps(): List<Array<Any>> = listOf(arrayOf(1), arrayOf(PuzzleRepository.SPARSE_MATCH_CAP))
+    }
 
     private val db = inMemoryDatabase()
     private val dao = db.puzzleDao()
+    private val progressDb = inMemoryProgressDatabase()
+    private val progressDao = progressDb.progressDao()
 
     @After
-    fun tearDown() = db.close()
+    fun tearDown() {
+        db.close()
+        progressDb.close()
+    }
 
     /** Always picks the given offset from the lowest rowid as the starting point. */
     private class FixedPivot(private val offset: Long) : Random() {
@@ -34,9 +50,15 @@ class PuzzleRepositoryTest {
         dao.insertBatchWithThemes(parsed.map { it.first }, parsed.flatMap { it.second })
         return PuzzleRepository(
             puzzleDao = dao,
+            progressDao = progressDao,
             preferencesStore = PreferencesStore(InMemoryPreferencesDataStore()),
-            downloader = LichessDownloader(dao, archiveDir = createTempDirectory("archive").toFile()),
-            random = FixedPivot(pivotOffset)
+            downloader = LichessDownloader(
+                dao,
+                SolvedLedger.of(progressDao),
+                archiveDir = createTempDirectory("archive").toFile()
+            ),
+            random = FixedPivot(pivotOffset),
+            sparseMatchCap = sparseMatchCap
         )
     }
 
@@ -66,7 +88,7 @@ class PuzzleRepositoryTest {
         assertEquals("0008Q", repo.getNextUnsolvedPuzzle(setOf("fork"), 0, 4000, "0008Q")?.id)
         assertNull(repo.getNextUnsolvedPuzzle(setOf("fork"), 1400, 4000, "0008Q"))
 
-        dao.markPuzzleSolved("0008Q", 1L, 0, false, 1320)
+        repo.markPuzzleSolved(requireNotNull(dao.getPuzzleById("0008Q")), 1L, 0, false)
         assertNull(repo.getNextUnsolvedPuzzle(setOf("fork"), 0, 4000, "0008Q"))
     }
 
@@ -75,9 +97,19 @@ class PuzzleRepositoryTest {
         val repo = repository(0L, *allRows)
         assertEquals(DatabaseStats(totalCount = 3, unsolvedCount = 3, solvedCount = 0), repo.statsFlow.first())
 
-        dao.markPuzzleSolved("0008Q", 1L, 0, false, 1320)
+        repo.markPuzzleSolved(requireNotNull(dao.getPuzzleById("0008Q")), 1L, 0, false)
 
         assertEquals(DatabaseStats(totalCount = 3, unsolvedCount = 2, solvedCount = 1), repo.statsFlow.first())
+        assertEquals("the solve is in the progress ledger", listOf("0008Q"), progressDao.allSolvedIds())
+    }
+
+    @Test
+    fun `a filter nothing matches finds nothing, through every path`() = runTest {
+        val repo = repository(1L, *allRows)
+        assertNull(repo.getNextUnsolvedPuzzle(emptySet(), 3000, 4000, ""))
+        assertNull(repo.getNextUnsolvedPuzzle(setOf("zugzwang"), 0, 4000, ""))
+        assertNull(repo.getNextUnsolvedPuzzle(setOf("fork"), 1400, 4000, ""))
+        assertEquals("0000D", repo.getNextUnsolvedPuzzle(setOf("advantage"), 1400, 4000, "")?.id)
     }
 
     @Test

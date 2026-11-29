@@ -15,9 +15,11 @@ import rocks.urzahil.pockettactics.chess.Square
 import rocks.urzahil.pockettactics.data.BoardStyle
 import rocks.urzahil.pockettactics.data.DatabaseStats
 import rocks.urzahil.pockettactics.data.DownloadProgress
+import rocks.urzahil.pockettactics.data.HistorySummary
 import rocks.urzahil.pockettactics.data.PuzzleEntity
 import rocks.urzahil.pockettactics.data.PuzzleRepository
 import rocks.urzahil.pockettactics.data.RatingBounds
+import rocks.urzahil.pockettactics.data.RatingCurve
 import rocks.urzahil.pockettactics.data.RatingFilter
 import rocks.urzahil.pockettactics.data.RatingHistoryEntity
 import rocks.urzahil.pockettactics.data.ThemeCount
@@ -190,8 +192,16 @@ class MainViewModel(
         .polledWhileImporting()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), RatingFilter.FALLBACK_BOUNDS)
 
-    val ratingHistory: StateFlow<List<RatingHistoryEntity>> = repository.ratingHistoryFlow
+    // The Dashboard's queries. MainActivity collects them only while the Dashboard is shown, and
+    // WhileSubscribed stops them soon after, so solving on the Play screen does not re-run them.
+    val historySummary: StateFlow<HistorySummary> = repository.historySummaryFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HistorySummary())
+
+    val recentHistory: StateFlow<List<RatingHistoryEntity>> = repository.recentHistoryFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val ratingCurve: StateFlow<RatingCurve> = repository.ratingCurveFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), RatingCurve.EMPTY)
 
     val themePerformance: StateFlow<List<ThemePerformanceStats>> = repository.themePerformanceFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())

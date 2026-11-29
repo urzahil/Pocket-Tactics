@@ -29,7 +29,9 @@ class LichessCsvParserTest {
         assertEquals("abc", puzzle.id)
         assertEquals(1500, puzzle.rating)
         assertEquals(42L, puzzle.importId)
-        assertEquals("Sicilian", puzzle.openingTags)
+        assertEquals("https://x", puzzle.gameUrl)
+        assertEquals("unused columns are not stored", "", puzzle.openingTags)
+        assertEquals(0, puzzle.ratingDeviation)
         assertEquals(listOf("fork", "pin"), themes.map { it.theme })
         assertEquals(PieceColor.WHITE, puzzle.playerColor())
     }
@@ -38,17 +40,18 @@ class LichessCsvParserTest {
     fun `handles quoted fields with commas and escaped quotes`() {
         val (puzzle, _) = requireNotNull(
             LichessCsvParser.parseLine(
-                "abc,fen,e2e4 e7e5,1500,80,90,12,fork,https://x,\"Opening, \"\"Main\"\" Line\""
+                "abc,fen,e2e4 e7e5,1500,80,90,12,fork,\"https://x/a,b \"\"q\"\"\",\"Opening, Line\""
             )
         )
-        assertEquals("Opening, \"Main\" Line", puzzle.openingTags)
+        assertEquals("https://x/a,b \"q\"", puzzle.gameUrl)
+        assertEquals("fork", puzzle.themes)
     }
 
     @Test
     fun `missing optional numbers fall back to defaults`() {
         val (puzzle, themes) = requireNotNull(LichessCsvParser.parseLine("abc,fen,e2e4 e7e5,1500,,,,"))
-        assertEquals(75, puzzle.ratingDeviation)
-        assertEquals(0, puzzle.popularity)
+        assertEquals(1500, puzzle.rating)
+        assertEquals("", puzzle.gameUrl)
         assertEquals(emptyList<PuzzleThemeEntity>(), themes)
         assertEquals("tactics", puzzle.primaryThemeKey())
     }
