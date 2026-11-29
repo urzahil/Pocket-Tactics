@@ -34,6 +34,13 @@ jobs:
           # A failed build only touches part of the dependencies; do not purge the rest from the cache.
           cache-cleanup: on-success
 
+      # Robolectric downloads android-all jars into ~/.m2 at test time; keep them between runs.
+      - name: Cache Robolectric jars
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+
       # The release signing config reads KEYSTORE_PATH, STORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD
       # from the environment.
       - name: Validate release secrets
@@ -71,7 +78,7 @@ jobs:
           log="$RUNNER_TEMP/gradle-attempt.log"
           for attempt in 1 2 3; do
             set +e
-            ./gradlew clean testDebugUnitTest assembleRelease bundleRelease --no-daemon 2>&1 | tee "$log"
+            ./gradlew clean testDebugUnitTest lintRelease assembleRelease bundleRelease --no-daemon 2>&1 | tee "$log"
             status=${PIPESTATUS[0]}
             set -e
             if [ "$status" -eq 0 ]; then

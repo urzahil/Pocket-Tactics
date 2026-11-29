@@ -5,6 +5,8 @@ plugins {
   alias(libs.plugins.androidx.room)
 }
 
+val debugKeystore: File = rootProject.file("debug.keystore")
+
 android {
   namespace = "rocks.urzahil.pockettactics"
   // The current AndroidX libraries require compiling against API 37; targetSdk stays separate.
@@ -27,11 +29,15 @@ android {
       keyAlias = System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "upload"
       keyPassword = System.getenv("KEY_PASSWORD")
     }
-    create("debugConfig") {
-      storeFile = file("${rootDir}/debug.keystore")
-      storePassword = "android"
-      keyAlias = "androiddebugkey"
-      keyPassword = "android"
+    // A shared debug.keystore (gitignored) keeps debug builds installable over each other across
+    // machines. Without it, AGP's own per-machine debug key is used, so a fresh clone still builds.
+    if (debugKeystore.exists()) {
+      create("debugConfig") {
+        storeFile = debugKeystore
+        storePassword = "android"
+        keyAlias = "androiddebugkey"
+        keyPassword = "android"
+      }
     }
   }
 
@@ -44,7 +50,7 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      signingConfig = signingConfigs.getByName("debugConfig")
+      signingConfigs.findByName("debugConfig")?.let { signingConfig = it }
     }
   }
   compileOptions {
