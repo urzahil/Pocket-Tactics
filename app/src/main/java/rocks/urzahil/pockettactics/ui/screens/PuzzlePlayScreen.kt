@@ -978,14 +978,6 @@ fun DownloadStatusCard(
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    if (progress.isRunning && progress.puzzlesImported > 0) {
-                        Text(
-                            text = "%,d".format(progress.puzzlesImported),
-                            fontFamily = JetBrainsMonoFontFamily,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
                 }
                 if (progress.isRunning) {
                     val frac = progress.fraction
