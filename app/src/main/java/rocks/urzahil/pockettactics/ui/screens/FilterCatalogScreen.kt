@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -135,6 +136,7 @@ fun FilterCatalogScreen(
                 onClick = { onUpdateFilters(minInt, maxInt, selectedThemes, true) },
                 enabled = matchingUnsolvedCount > 0,
                 shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(start = 12.dp, top = 8.dp, end = 14.dp, bottom = 8.dp),
                 modifier = Modifier.testTag("apply_filter_play_button")
             ) {
                 Icon(

@@ -351,7 +351,8 @@ fun DashboardScreen(
                                     .height(7.dp)
                                     .clip(RoundedCornerShape(4.dp)),
                                 color = if (stat.accuracyPercent >= 70) SuccessGreen else MaterialTheme.colorScheme.secondary,
-                                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                drawStopIndicator = {}
                             )
                         }
                     }
@@ -376,7 +377,7 @@ fun DashboardScreen(
                         text = stringResource(R.string.recent_activity_title),
                         style = MaterialTheme.typography.titleMedium
                     )
-                    val timeFormat = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
+                    val timeFormat = remember { SimpleDateFormat("dd/MM/yyyy, HH:mm", Locale.UK) }
                     recentEntries.forEach { entry ->
                         RecentActivityRow(
                             entry = entry,

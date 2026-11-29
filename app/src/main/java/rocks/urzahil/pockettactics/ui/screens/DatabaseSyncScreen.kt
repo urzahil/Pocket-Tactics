@@ -73,7 +73,7 @@ fun DatabaseSyncScreen(
         if (preferences.lastDownloadedAtEpochMs <= 0L) {
             null
         } else {
-            SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
+            SimpleDateFormat("dd/MM/yyyy", Locale.UK)
                 .format(Date(preferences.lastDownloadedAtEpochMs))
         }
     }

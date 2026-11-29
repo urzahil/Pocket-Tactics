@@ -3,11 +3,13 @@ package rocks.urzahil.pockettactics.data
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlin.random.Random
 
 class PuzzleRepository(
     private val puzzleDao: PuzzleDao,
     private val preferencesStore: PreferencesStore,
-    private val downloader: LichessDownloader
+    private val downloader: LichessDownloader,
+    private val random: Random = Random.Default
 ) {
     val statsFlow: Flow<DatabaseStats> = puzzleDao.observeStats()
     val solvedHistoryCountFlow: Flow<Int> = puzzleDao.observeTotalSolvedHistoryCount()
@@ -33,27 +35,43 @@ class PuzzleRepository(
         }
     }
 
+    /**
+     * A random unsolved puzzle in the filter, other than [excludeId] unless it is the only match.
+     * Reads forward from a random rowid to the first match, wrapping round to the start, so a
+     * load costs about as many rows as lie between two matches rather than the whole catalog.
+     * A puzzle that follows a run of non-matching rows is slightly more likely to come up.
+     */
     suspend fun getNextUnsolvedPuzzle(
         themes: Set<String>,
         minRating: Int,
         maxRating: Int,
         excludeId: String
     ): PuzzleEntity? {
+        val range = puzzleDao.getRowIdRange()
+        val lowest = range.lowest ?: return null
+        val highest = range.highest ?: return null
+        val pivot = random.nextLong(lowest, highest + 1)
         val themeList = themes.toList()
-        val candidate = if (themeList.isEmpty()) {
-            puzzleDao.getRandomUnsolvedPuzzle(minRating, maxRating, excludeId)
-        } else {
-            puzzleDao.getRandomUnsolvedPuzzleByThemes(themeList, minRating, maxRating, excludeId)
-        }
-        if (candidate != null) return candidate
-        if (excludeId.isNotEmpty()) {
-            return if (themeList.isEmpty()) {
-                puzzleDao.getRandomUnsolvedPuzzle(minRating, maxRating, "")
+
+        suspend fun firstMatch(fromRowId: Long, toRowId: Long): PuzzleEntity? =
+            if (themeList.isEmpty()) {
+                puzzleDao.findFirstUnsolvedPuzzle(fromRowId, toRowId, minRating, maxRating, excludeId)
             } else {
-                puzzleDao.getRandomUnsolvedPuzzleByThemes(themeList, minRating, maxRating, "")
+                puzzleDao.findFirstUnsolvedPuzzleByThemes(
+                    fromRowId, toRowId, themeList, minRating, maxRating, excludeId
+                )
             }
+
+        firstMatch(pivot, highest)?.let { return it }
+        if (pivot > lowest) firstMatch(lowest, pivot - 1)?.let { return it }
+
+        // Nothing else matches; the excluded puzzle may still be the one left.
+        if (excludeId.isEmpty()) return null
+        return puzzleDao.getPuzzleById(excludeId)?.takeIf { puzzle ->
+            !puzzle.isSolved &&
+                puzzle.rating in minRating..maxRating &&
+                (themeList.isEmpty() || puzzle.themeList().any { it in themes })
         }
-        return null
     }
 
     /**

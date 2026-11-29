@@ -21,7 +21,11 @@ interface PuzzleDao {
     )
     fun observeStats(): Flow<DatabaseStats>
 
-    @Query("SELECT MIN(rating) AS lowest, MAX(rating) AS highest FROM puzzles")
+    // Two subqueries, so SQLite reads each end of the rating index instead of scanning all of it.
+    @Query(
+        "SELECT (SELECT MIN(rating) FROM puzzles) AS lowest, " +
+            "(SELECT MAX(rating) FROM puzzles) AS highest"
+    )
     fun observeRatingExtremes(): Flow<RatingExtremes>
 
     @Query("SELECT COUNT(*) FROM solved_puzzles")
@@ -64,39 +68,63 @@ interface PuzzleDao {
     ): Flow<Int>
 
     @Query(
+        "SELECT (SELECT MIN(rowid) FROM puzzles) AS lowest, " +
+            "(SELECT MAX(rowid) FROM puzzles) AS highest"
+    )
+    suspend fun getRowIdRange(): RowIdRange
+
+    /**
+     * The first unsolved puzzle in the filter whose rowid lies in [fromRowId]..[toRowId], in rowid
+     * order. Started from a random rowid it picks a random puzzle while reading only the rows up to
+     * the first match; ORDER BY RANDOM() would read every matching row. The unary + keeps SQLite
+     * from using the isSolved/rating index, which would make it read and sort the whole range.
+     */
+    @Query(
         """
         SELECT * FROM puzzles
-        WHERE isSolved = 0
-          AND rating BETWEEN :minRating AND :maxRating
+        WHERE rowid BETWEEN :fromRowId AND :toRowId
+          AND +isSolved = 0
+          AND +rating BETWEEN :minRating AND :maxRating
           AND id != :excludeId
-        ORDER BY RANDOM()
+        ORDER BY rowid
         LIMIT 1
         """
     )
-    suspend fun getRandomUnsolvedPuzzle(
+    suspend fun findFirstUnsolvedPuzzle(
+        fromRowId: Long,
+        toRowId: Long,
         minRating: Int,
         maxRating: Int,
         excludeId: String
     ): PuzzleEntity?
 
+    /** As [findFirstUnsolvedPuzzle], limited to puzzles with at least one of [themes]. */
     @Query(
         """
-        SELECT DISTINCT p.* FROM puzzles p
-        INNER JOIN puzzle_themes pt ON p.id = pt.puzzleId
-        WHERE p.isSolved = 0
-          AND pt.theme IN (:themes)
-          AND p.rating BETWEEN :minRating AND :maxRating
+        SELECT * FROM puzzles p
+        WHERE p.rowid BETWEEN :fromRowId AND :toRowId
+          AND +p.isSolved = 0
+          AND +p.rating BETWEEN :minRating AND :maxRating
           AND p.id != :excludeId
-        ORDER BY RANDOM()
+          AND EXISTS (
+            SELECT 1 FROM puzzle_themes pt
+            WHERE pt.puzzleId = p.id AND pt.theme IN (:themes)
+          )
+        ORDER BY p.rowid
         LIMIT 1
         """
     )
-    suspend fun getRandomUnsolvedPuzzleByThemes(
+    suspend fun findFirstUnsolvedPuzzleByThemes(
+        fromRowId: Long,
+        toRowId: Long,
         themes: List<String>,
         minRating: Int,
         maxRating: Int,
         excludeId: String
     ): PuzzleEntity?
+
+    @Query("SELECT * FROM puzzles WHERE id = :puzzleId")
+    suspend fun getPuzzleById(puzzleId: String): PuzzleEntity?
 
     @Query("SELECT COUNT(*) FROM puzzles WHERE isSolved = 0")
     suspend fun countUnsolved(): Int
