@@ -265,8 +265,9 @@ class LichessDownloader(
 
             if (meta.totalBytes > 0L) {
                 val needed = meta.totalBytes - startAt + SPACE_MARGIN_BYTES
-                val available = freeSpace(archiveDir) + (if (startAt == 0L) archiveFile.length() else 0L)
-                if (available < needed) {
+                // Starting over overwrites the saved part, so its space counts as free.
+                val reclaimed = if (startAt == 0L) archiveFile.length() else 0L
+                if (freeSpace(archiveDir) < needed - reclaimed) {
                     throw PermanentDownloadException(
                         "Not enough free storage: %,d MB needed.".format(needed / (1024 * 1024))
                     )
