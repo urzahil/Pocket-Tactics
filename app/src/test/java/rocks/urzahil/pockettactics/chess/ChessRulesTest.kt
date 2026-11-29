@@ -92,4 +92,16 @@ class ChessRulesTest {
         assertEquals(0, afterPawn.halfMoveClock)
         assertEquals(sq("e3"), afterPawn.enPassantSquare)
     }
+
+    @Test
+    fun `en passant counts as a capture though the target square is empty`() {
+        val board = ChessEngine.parseFen("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2")
+        val enPassant = requireNotNull(ChessEngine.parseUciMove(board, "e5d6"))
+        val push = requireNotNull(ChessEngine.parseUciMove(board, "e5e6"))
+
+        assertNull(board.pieceAt(sq("d6")))
+        assertTrue(ChessEngine.isCapture(board, enPassant))
+        assertFalse(ChessEngine.isCapture(board, push))
+        assertEquals("exd6", san("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2", "e5d6"))
+    }
 }

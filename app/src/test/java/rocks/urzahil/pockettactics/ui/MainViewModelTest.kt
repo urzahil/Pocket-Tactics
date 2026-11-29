@@ -304,6 +304,73 @@ class MainViewModelTest {
     }
 
     @Test
+    fun `a finished puzzle can be explored freely, for both sides, and put back`() = runTest(dispatcher) {
+        val (vm, _) = newViewModel()
+        vm.revealSolution(); advanceUntilIdle()
+        val solution = vm.activePuzzle.value!!.moveHistorySan
+        assertFalse(vm.activePuzzle.value!!.isExploring)
+
+        // Branch off right after the setup move with a different White move...
+        vm.jumpToPly(1)
+        assertTrue(vm.activePuzzle.value!!.isInteractive)
+        vm.play("h2", "g3")
+        var state = vm.activePuzzle.value!!
+        assertTrue(state.isExploring)
+        assertEquals(listOf("Bxg3", "hxg3"), state.moveHistorySan)
+        assertEquals(PieceColor.BLACK, state.movableColor)
+
+        // ...and answer it for Black.
+        vm.play("b2", "b1")
+        state = vm.activePuzzle.value!!
+        assertEquals(listOf("Bxg3", "hxg3", "Qb1+"), state.moveHistorySan)
+        assertEquals(3, state.viewPlyIndex)
+        advanceUntilIdle()
+        assertEquals("exploring is not rated", 1, ratedAttempts().size)
+
+        vm.returnToSolutionLine()
+        state = vm.activePuzzle.value!!
+        assertFalse(state.isExploring)
+        assertEquals(solution, state.moveHistorySan)
+        assertEquals(state.boardHistory.lastIndex, state.viewPlyIndex)
+    }
+
+    @Test
+    fun `a puzzle from the recent list replays on the Play screen without being rated again`() =
+        runTest(dispatcher) {
+            val (vm, repository) = newViewModel()
+            vm.play("e6", "e7"); advanceUntilIdle()
+            vm.play("b3", "c1"); advanceUntilIdle()
+            vm.play("h6", "c1"); advanceUntilIdle()
+            vm.selectDestination(AppDestination.DASHBOARD)
+
+            vm.playPuzzle("00008"); advanceUntilIdle()
+
+            val state = vm.activePuzzle.value!!
+            assertEquals(AppDestination.PLAY, vm.selectedDestination.value)
+            assertEquals("00008", state.puzzle.id)
+            assertEquals(PuzzlePlayStatus.PLAYER_TURN, state.status)
+            assertTrue(state.hasRecordedRating)
+            vm.play("h2", "g3"); advanceUntilIdle()
+            assertEquals("the miss on a replay is not rated", 1, ratedAttempts().size)
+            assertEquals(1, repository.statsFlow.first().solvedCount)
+        }
+
+    @Test
+    fun `my level serves puzzles around the user's rating`() = runTest(dispatcher) {
+        val (vm, _) = newViewModel(
+            SamplePuzzles.withRating("EASY", 1000),
+            SamplePuzzles.withRating("NEAR", 1600),
+            SamplePuzzles.withRating("HARD", 2600)
+        )
+
+        vm.applyFilters(RatingFilter.NO_MIN, RatingFilter.NO_MAX, emptySet(), jumpToPlay = true, matchMyRating = true)
+        advanceUntilIdle()
+
+        // The starting rating is 1500, so the window is 1300-1700.
+        assertEquals("NEAR", vm.activePuzzle.value!!.puzzle.id)
+    }
+
+    @Test
     fun `history navigation stays within the played moves`() = runTest(dispatcher) {
         val (vm, _) = newViewModel()
 

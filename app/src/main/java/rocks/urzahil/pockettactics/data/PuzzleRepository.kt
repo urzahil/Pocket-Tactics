@@ -217,8 +217,14 @@ class PuzzleRepository(
 
     suspend fun setBoardStyle(style: BoardStyle) = preferencesStore.setBoardStyle(style)
 
-    suspend fun setFilters(minRating: Int, maxRating: Int, themes: Set<String>) =
-        preferencesStore.setFilters(minRating, maxRating, themes)
+    suspend fun setFilters(minRating: Int, maxRating: Int, themes: Set<String>, matchMyRating: Boolean = false) =
+        preferencesStore.setFilters(minRating, maxRating, themes, matchMyRating)
+
+    suspend fun setHideThemesUntilSolved(enabled: Boolean) = preferencesStore.setHideThemesUntilSolved(enabled)
+
+    suspend fun setMoveSounds(enabled: Boolean) = preferencesStore.setMoveSounds(enabled)
+
+    suspend fun setHaptics(enabled: Boolean) = preferencesStore.setHaptics(enabled)
 
     suspend fun downloadFullLichessDatabase(
         isRefresh: Boolean,

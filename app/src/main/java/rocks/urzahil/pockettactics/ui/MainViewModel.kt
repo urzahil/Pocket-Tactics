@@ -64,6 +64,13 @@ enum class PuzzlePlayStatus {
     SOLUTION_REVEALED
 }
 
+/** The positions and moves of one line of play, e.g. the puzzle's solution as it was played. */
+data class PlayedLine(
+    val boards: List<BoardState>,
+    val sans: List<String>,
+    val moves: List<ChessMove>
+)
+
 data class ActivePuzzleState(
     val puzzle: PuzzleEntity,
     val playerColor: PieceColor,
@@ -84,7 +91,9 @@ data class ActivePuzzleState(
     val usedHint: Boolean = false,
     val hasRecordedRating: Boolean = false,
     val lastRatingDelta: Int? = null,
-    val formattedThemes: List<String> = emptyList()
+    val formattedThemes: List<String> = emptyList(),
+    /** The solution line as it stood when the puzzle finished; exploring afterwards branches off it. */
+    val mainLine: PlayedLine? = null
 ) {
     val displayedBoard: BoardState
         get() = boardHistory[viewPlyIndex.coerceIn(0, boardHistory.lastIndex)]
@@ -95,11 +104,23 @@ data class ActivePuzzleState(
     val isViewingLatest: Boolean
         get() = viewPlyIndex == boardHistory.lastIndex
 
+    /** Whether the board takes moves: while solving, at the latest position; once finished, anywhere. */
     val isInteractive: Boolean
-        get() = isViewingLatest && (status == PuzzlePlayStatus.PLAYER_TURN || status == PuzzlePlayStatus.WRONG_MOVE || status == PuzzlePlayStatus.GOOD_MOVE)
+        get() = isFinished ||
+            isViewingLatest && (status == PuzzlePlayStatus.PLAYER_TURN || status == PuzzlePlayStatus.WRONG_MOVE || status == PuzzlePlayStatus.GOOD_MOVE)
 
     val isFinished: Boolean
         get() = status == PuzzlePlayStatus.SOLVED || status == PuzzlePlayStatus.SOLUTION_REVEALED
+
+    /** Which side's pieces can be moved: the player's while solving, either side when exploring. */
+    val movableColor: PieceColor
+        get() = if (isFinished) displayedBoard.activeColor else playerColor
+
+    /** True once moves were tried on the finished puzzle, away from its solution line. */
+    val isExploring: Boolean
+        get() = isFinished && mainLine != null && moveHistoryMoves != mainLine.moves
+
+    fun withMainLine(): ActivePuzzleState = copy(mainLine = PlayedLine(boardHistory, moveHistorySan, moveHistoryMoves))
 }
 
 /** The rating range and themes being edited on the Topics screen, before they are played. */
@@ -166,7 +187,7 @@ class MainViewModel(
     val themeCounts: StateFlow<List<ThemeCount>> = preferences
         .flatMapLatest { prefs ->
             // A join over every theme of every puzzle: too slow to re-read even every few seconds.
-            repository.observeThemeCounts(prefs.minRating, prefs.maxRating).frozenWhileImporting()
+            repository.observeThemeCounts(prefs.effectiveMinRating, prefs.effectiveMaxRating).frozenWhileImporting()
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -174,8 +195,8 @@ class MainViewModel(
         .flatMapLatest { prefs ->
             repository.observeMatchingUnsolvedCount(
                 themes = prefs.selectedThemes,
-                minRating = prefs.minRating,
-                maxRating = prefs.maxRating
+                minRating = prefs.effectiveMinRating,
+                maxRating = prefs.effectiveMaxRating
             ).polledWhileImporting()
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
@@ -272,19 +293,41 @@ class MainViewModel(
         viewModelScope.launch { repository.setBoardStyle(style) }
     }
 
+    /**
+     * With [matchMyRating], puzzles follow the user's rating instead of [minRating]..[maxRating],
+     * which are kept for when it is turned off again.
+     */
     fun applyFilters(
         minRating: Int,
         maxRating: Int,
         themes: Set<String>,
-        jumpToPlay: Boolean = false
+        jumpToPlay: Boolean = false,
+        matchMyRating: Boolean = false
     ) {
         viewModelScope.launch {
-            repository.setFilters(minRating, maxRating, themes)
+            repository.setFilters(minRating, maxRating, themes, matchMyRating)
             if (jumpToPlay) {
                 selectDestination(AppDestination.PLAY)
-                loadNextPuzzle(overrideMin = minRating, overrideMax = maxRating, overrideThemes = themes)
+                val rating = repository.preferencesFlow.first().userRating
+                loadNextPuzzle(
+                    overrideMin = if (matchMyRating) RatingFilter.matchMin(rating) else minRating,
+                    overrideMax = if (matchMyRating) RatingFilter.matchMax(rating) else maxRating,
+                    overrideThemes = themes
+                )
             }
         }
+    }
+
+    fun setHideThemesUntilSolved(enabled: Boolean) {
+        viewModelScope.launch { repository.setHideThemesUntilSolved(enabled) }
+    }
+
+    fun setMoveSounds(enabled: Boolean) {
+        viewModelScope.launch { repository.setMoveSounds(enabled) }
+    }
+
+    fun setHaptics(enabled: Boolean) {
+        viewModelScope.launch { repository.setHaptics(enabled) }
     }
 
     fun resetFiltersAndPlay() {
@@ -318,8 +361,8 @@ class MainViewModel(
         wrongFlashJob?.cancel()
 
         val prefs = preferences.value
-        val minR = overrideMin ?: prefs.minRating
-        val maxR = overrideMax ?: prefs.maxRating
+        val minR = overrideMin ?: prefs.effectiveMinRating
+        val maxR = overrideMax ?: prefs.effectiveMaxRating
         val themes = overrideThemes ?: prefs.selectedThemes
         val excludeId = _activePuzzle.value?.puzzle?.id.orEmpty()
 
@@ -452,14 +495,14 @@ class MainViewModel(
                         it?.copy(pendingPromotion = selected to square)
                     }
                 } else {
-                    attemptPlayerMove(matchingMoves.first())
+                    playMove(matchingMoves.first())
                 }
                 return
             }
         }
 
         val piece = board.pieceAt(square)
-        if (piece != null && piece.color == board.activeColor && piece.color == state.playerColor) {
+        if (piece != null && piece.color == board.activeColor && piece.color == state.movableColor) {
             val legal = ChessEngine.legalMovesFrom(board, square)
             _activePuzzle.update {
                 it?.copy(
@@ -481,7 +524,7 @@ class MainViewModel(
 
         val board = state.displayedBoard
         val piece = board.pieceAt(from) ?: return
-        if (piece.color != board.activeColor || piece.color != state.playerColor) return
+        if (piece.color != board.activeColor || piece.color != state.movableColor) return
 
         val matchingMoves = ChessEngine.legalMovesFrom(board, from).filter { it.to == to }
         if (matchingMoves.isEmpty()) {
@@ -500,7 +543,60 @@ class MainViewModel(
                 )
             }
         } else {
-            attemptPlayerMove(matchingMoves.first())
+            playMove(matchingMoves.first())
+        }
+    }
+
+    /** A move on the board: an attempt at the solution, or a free move once the puzzle is over. */
+    private fun playMove(move: ChessMove) {
+        if (_activePuzzle.value?.isFinished == true) exploreMove(move) else attemptPlayerMove(move)
+    }
+
+    /**
+     * After the puzzle: plays [move] from the position on screen, for either side, without any
+     * rating. Moves after that position are dropped, so trying a sideline branches off there.
+     */
+    private fun exploreMove(move: ChessMove) {
+        _activePuzzle.update { state ->
+            if (state == null || !state.isFinished) return@update state
+            val ply = state.viewPlyIndex.coerceIn(0, state.boardHistory.lastIndex)
+            val from = state.boardHistory[ply]
+            val after = ChessEngine.applyMove(from, move)
+            state.copy(
+                boardHistory = state.boardHistory.take(ply + 1) + after,
+                moveHistorySan = state.moveHistorySan.take(ply) + ChessEngine.toSan(from, move),
+                moveHistoryMoves = state.moveHistoryMoves.take(ply) + move,
+                viewPlyIndex = ply + 1,
+                selectedSquare = null,
+                legalTargetsFromSelected = emptyList(),
+                pendingPromotion = null
+            )
+        }
+    }
+
+    /** Puts the solution line back after exploring, showing its final position. */
+    fun returnToSolutionLine() {
+        _activePuzzle.update { state ->
+            val line = state?.mainLine ?: return@update state
+            state.copy(
+                boardHistory = line.boards,
+                moveHistorySan = line.sans,
+                moveHistoryMoves = line.moves,
+                viewPlyIndex = line.boards.lastIndex,
+                selectedSquare = null,
+                legalTargetsFromSelected = emptyList(),
+                pendingPromotion = null
+            )
+        }
+    }
+
+    /** Opens [puzzleId] on the Play screen, e.g. from the Dashboard. A replay is not rated again. */
+    fun playPuzzle(puzzleId: String) {
+        viewModelScope.launch {
+            val puzzle = repository.getPuzzleById(puzzleId) ?: return@launch
+            _noMatchingPuzzles.value = false
+            selectDestination(AppDestination.PLAY)
+            startPuzzle(puzzle, alreadyRated = true)
         }
     }
 
@@ -516,7 +612,7 @@ class MainViewModel(
         }
 
         if (move != null) {
-            attemptPlayerMove(move)
+            playMove(move)
         }
     }
 
@@ -559,7 +655,7 @@ class MainViewModel(
                         wrongMoveSquares = null,
                         hasRecordedRating = true,
                         status = PuzzlePlayStatus.SOLVED
-                    )
+                    )?.withMainLine()
                 }
                 viewModelScope.launch {
                     val result = repository.recordPuzzleSolved(
@@ -602,7 +698,9 @@ class MainViewModel(
                     val replyUci = moves.getOrNull(nextIdx) ?: return@launch
                     val replyMove = ChessEngine.parseUciMove(boardAfter, replyUci)
                     if (replyMove == null) {
-                        _activePuzzle.update { it?.copy(status = PuzzlePlayStatus.SOLVED, hasRecordedRating = true) }
+                        _activePuzzle.update {
+                            it?.copy(status = PuzzlePlayStatus.SOLVED, hasRecordedRating = true)?.withMainLine()
+                        }
                         val result = repository.recordPuzzleSolved(
                             puzzle = state.puzzle,
                             mistakes = latest.mistakes,
@@ -652,7 +750,7 @@ class MainViewModel(
 
     fun requestHint() {
         val state = _activePuzzle.value ?: return
-        if (!state.isInteractive) return
+        if (!state.isInteractive || state.isFinished) return
         // Between a correct move and the opponent's reply the next expected move is the
         // opponent's; hinting then would reveal their reply and still count as a used hint.
         if (state.displayedBoard.activeColor != state.playerColor) return
@@ -712,7 +810,7 @@ class MainViewModel(
                 usedHint = true,
                 hasRecordedRating = true,
                 status = PuzzlePlayStatus.SOLUTION_REVEALED
-            )
+            )?.withMainLine()
         }
 
         rateMissOnce(state, mistakes = state.mistakes + 1, usedHint = true)

@@ -3,6 +3,7 @@ package rocks.urzahil.pockettactics.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,7 +45,9 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -60,9 +63,8 @@ import rocks.urzahil.pockettactics.data.UserPreferences
 import rocks.urzahil.pockettactics.ui.theme.ErrorCrimson
 import rocks.urzahil.pockettactics.ui.theme.JetBrainsMonoFontFamily
 import rocks.urzahil.pockettactics.ui.theme.SuccessGreen
-import java.text.SimpleDateFormat
+import java.text.DateFormat
 import java.util.Date
-import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
@@ -74,6 +76,7 @@ fun DashboardScreen(
     recentHistory: List<RatingHistoryEntity>,
     ratingCurve: RatingCurve,
     themePerformance: List<ThemePerformanceStats>,
+    onReplayPuzzle: (puzzleId: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val totalAttempts = historySummary.attempts
@@ -207,7 +210,7 @@ fun DashboardScreen(
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
-                                    text = "${stringResource(R.string.peak_rating_label)} ${preferences.peakRating}",
+                                    text = stringResource(R.string.peak_rating_value, preferences.peakRating),
                                     fontFamily = JetBrainsMonoFontFamily,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -230,7 +233,7 @@ fun DashboardScreen(
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
-                                    text = "${preferences.currentStreak} streak",
+                                    text = pluralStringResource(R.plurals.current_streak, preferences.currentStreak, preferences.currentStreak),
                                     fontFamily = JetBrainsMonoFontFamily,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -374,11 +377,16 @@ fun DashboardScreen(
                         text = stringResource(R.string.recent_activity_title),
                         style = MaterialTheme.typography.titleMedium
                     )
-                    val timeFormat = remember { SimpleDateFormat("dd/MM/yyyy, HH:mm", Locale.UK) }
+                    // The device's own date and time conventions, e.g. "11/29/26, 7:02 PM" in the US.
+                    val locale = LocalConfiguration.current.locales[0]
+                    val timeFormat = remember(locale) {
+                        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, locale)
+                    }
                     recentEntries.forEach { entry ->
                         RecentActivityRow(
                             entry = entry,
-                            formattedTime = timeFormat.format(Date(entry.timestampEpochMs))
+                            formattedTime = timeFormat.format(Date(entry.timestampEpochMs)),
+                            onClick = { onReplayPuzzle(entry.puzzleId) }
                         )
                     }
                 }
@@ -414,7 +422,7 @@ private fun RatingTrajectoryCard(
                 )
                 if (curve.attempts > 0) {
                     Text(
-                        text = "${curve.attempts} puzzles",
+                        text = pluralStringResource(R.plurals.rating_chart_puzzle_count, curve.attempts, curve.attempts),
                         fontFamily = JetBrainsMonoFontFamily,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -625,16 +633,22 @@ private fun MetricCard(
 @Composable
 private fun RecentActivityRow(
     entry: RatingHistoryEntity,
-    formattedTime: String
+    formattedTime: String,
+    onClick: () -> Unit
 ) {
     val positive = entry.ratingDelta >= 0
     val deltaColor = if (positive) SuccessGreen else ErrorCrimson
     val deltaText = if (positive) "+${entry.ratingDelta}" else "${entry.ratingDelta}"
 
+    val shape = RoundedCornerShape(14.dp)
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier
+            .clip(shape)
+            .clickable(onClickLabel = stringResource(R.string.cd_replay_puzzle), onClick = onClick)
+            .testTag("recent_puzzle_${entry.id}")
     ) {
         Row(
             modifier = Modifier
@@ -663,7 +677,11 @@ private fun RecentActivityRow(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "${ThemeFormatter.format(entry.primaryTheme)} · Puzzle ${entry.puzzleRating}",
+                    text = stringResource(
+                        R.string.recent_puzzle_title,
+                        ThemeFormatter.format(entry.primaryTheme),
+                        entry.puzzleRating
+                    ),
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface
                 )

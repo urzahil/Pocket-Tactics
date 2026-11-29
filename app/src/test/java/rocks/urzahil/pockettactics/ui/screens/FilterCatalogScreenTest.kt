@@ -44,7 +44,7 @@ class FilterCatalogScreenTest {
                     themeCounts = listOf(ThemeCount("fork", 12), ThemeCount("pin", 4)),
                     matchingUnsolvedCount = count,
                     onDraftChanged = { min, max, themes -> drafts += Draft(min, max, themes) },
-                    onUpdateFilters = { min, max, themes, play -> if (play) applied += Draft(min, max, themes) }
+                    onUpdateFilters = { min, max, themes, play, _ -> if (play) applied += Draft(min, max, themes) }
                 )
             }
         }
@@ -73,7 +73,7 @@ class FilterCatalogScreenTest {
                     themeCounts = emptyList(),
                     matchingUnsolvedCount = 5,
                     onDraftChanged = { _, _, _ -> },
-                    onUpdateFilters = { min, max, themes, _ -> saved += Draft(min, max, themes) }
+                    onUpdateFilters = { min, max, themes, _, _ -> saved += Draft(min, max, themes) }
                 )
             }
         }
@@ -88,9 +88,60 @@ class FilterCatalogScreenTest {
 
     @Test
     fun `range labels show open ends`() {
-        assertEquals("All ratings", ratingRangeLabel(RatingFilter.NO_MIN, RatingFilter.NO_MAX))
-        assertEquals("≤ 1200", ratingRangeLabel(RatingFilter.NO_MIN, 1200))
-        assertEquals("2200+", ratingRangeLabel(2200, RatingFilter.NO_MAX))
-        assertEquals("1200 – 1700", ratingRangeLabel(1200, 1700))
+        assertEquals("All ratings", ratingRangeLabel(RatingFilter.NO_MIN, RatingFilter.NO_MAX, "All ratings"))
+        assertEquals("≤ 1200", ratingRangeLabel(RatingFilter.NO_MIN, 1200, "All ratings"))
+        assertEquals("2200+", ratingRangeLabel(2200, RatingFilter.NO_MAX, "All ratings"))
+        assertEquals("1200 – 1700", ratingRangeLabel(1200, 1700, "All ratings"))
+    }
+
+    @Test
+    fun `a selected theme with no puzzles in the range stays listed and can be turned off`() {
+        assertEquals(
+            listOf(ThemeCount("smotheredMate", 0), ThemeCount("fork", 12)),
+            themeChips(listOf(ThemeCount("fork", 12)), setOf("smotheredMate", "fork"))
+        )
+
+        val saved = mutableListOf<Draft>()
+        compose.setContent {
+            PocketTacticsTheme {
+                FilterCatalogScreen(
+                    preferences = UserPreferences(minRating = 2500, selectedThemes = setOf("smotheredMate")),
+                    ratingBounds = RatingBounds(350, 3350),
+                    themeCounts = listOf(ThemeCount("fork", 3)),
+                    matchingUnsolvedCount = 0,
+                    onDraftChanged = { _, _, _ -> },
+                    onUpdateFilters = { min, max, themes, _, _ -> saved += Draft(min, max, themes) }
+                )
+            }
+        }
+
+        compose.onNodeWithTag("theme_chip_smotheredMate").performScrollTo().assertIsDisplayed().performClick()
+        compose.waitForIdle()
+        assertEquals(emptySet<String>(), saved.last().themes)
+    }
+
+    @Test
+    fun `my level follows the user's rating and keeps the saved limits`() {
+        val saved = mutableListOf<Pair<Draft, Boolean>>()
+        val drafts = mutableListOf<Draft>()
+        compose.setContent {
+            PocketTacticsTheme {
+                FilterCatalogScreen(
+                    preferences = UserPreferences(minRating = 1000, maxRating = 2000, userRating = 1730),
+                    ratingBounds = RatingBounds(350, 3350),
+                    themeCounts = emptyList(),
+                    matchingUnsolvedCount = 5,
+                    onDraftChanged = { min, max, themes -> drafts += Draft(min, max, themes) },
+                    onUpdateFilters = { min, max, themes, _, match -> saved += Draft(min, max, themes) to match }
+                )
+            }
+        }
+
+        compose.onNodeWithTag("rating_preset_my_level").performClick()
+        compose.waitForIdle()
+
+        assertEquals(Draft(1000, 2000, emptySet()) to true, saved.last())
+        assertEquals("the count follows the window around 1730", Draft(1500, 1950, emptySet()), drafts.last())
+        compose.onNodeWithText("My level · 1500 – 1950").assertIsDisplayed()
     }
 }

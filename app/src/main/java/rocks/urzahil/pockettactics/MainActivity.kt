@@ -183,6 +183,7 @@ fun PocketTacticsApp(viewModel: MainViewModel = viewModel(factory = MainViewMode
                             onRevealSolution = viewModel::revealSolution,
                             onRetryPuzzle = viewModel::retryCurrentPuzzle,
                             onNextPuzzle = { viewModel.loadNextPuzzle() },
+                            onReturnToSolution = viewModel::returnToSolutionLine,
                             onStepBack = viewModel::stepHistoryBack,
                             onStepForward = viewModel::stepHistoryForward,
                             onJumpToPly = viewModel::jumpToPly,
@@ -226,6 +227,7 @@ fun PocketTacticsApp(viewModel: MainViewModel = viewModel(factory = MainViewMode
                             recentHistory = recentHistory,
                             ratingCurve = ratingCurve,
                             themePerformance = themePerformance,
+                            onReplayPuzzle = viewModel::playPuzzle,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -239,6 +241,9 @@ fun PocketTacticsApp(viewModel: MainViewModel = viewModel(factory = MainViewMode
                             onStartDownload = startDownload,
                             onStopDownload = viewModel::stopDownload,
                             onSelectBoardStyle = viewModel::setBoardStyle,
+                            onSetHideThemesUntilSolved = viewModel::setHideThemesUntilSolved,
+                            onSetMoveSounds = viewModel::setMoveSounds,
+                            onSetHaptics = viewModel::setHaptics,
                             modifier = Modifier.weight(1f)
                         )
                     }

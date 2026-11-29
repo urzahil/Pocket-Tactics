@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import rocks.urzahil.pockettactics.R
@@ -49,23 +50,36 @@ import rocks.urzahil.pockettactics.data.UserPreferences
 import rocks.urzahil.pockettactics.ui.theme.JetBrainsMonoFontFamily
 import kotlin.math.roundToInt
 
-/** A preset rating filter, as stored: [RatingFilter.NO_MIN] / [RatingFilter.NO_MAX] mean no limit. */
-private data class RatingPreset(val label: String, val min: Int, val max: Int)
+/**
+ * A preset rating filter, as stored: [RatingFilter.NO_MIN] / [RatingFilter.NO_MAX] mean no limit.
+ * [label] is shown as is, or [labelRes] when it is set.
+ */
+private data class RatingPreset(val label: String, val min: Int, val max: Int, val labelRes: Int? = null)
 
 private val ratingPresets = listOf(
-    RatingPreset("All", RatingFilter.NO_MIN, RatingFilter.NO_MAX),
+    RatingPreset("", RatingFilter.NO_MIN, RatingFilter.NO_MAX, labelRes = R.string.rating_preset_all),
     RatingPreset("<1200", RatingFilter.NO_MIN, 1200),
     RatingPreset("1200–1700", 1200, 1700),
     RatingPreset("1700–2200", 1700, 2200),
     RatingPreset("2200+", 2200, RatingFilter.NO_MAX)
 )
 
-/** "All ratings", "≤ 1200", "2200+" or "1200 – 1700" for a stored filter. */
-internal fun ratingRangeLabel(storedMin: Int, storedMax: Int): String = when {
-    storedMin == RatingFilter.NO_MIN && storedMax == RatingFilter.NO_MAX -> "All ratings"
+/** [allRatings], "≤ 1200", "2200+" or "1200 – 1700" for a stored filter. */
+internal fun ratingRangeLabel(storedMin: Int, storedMax: Int, allRatings: String): String = when {
+    storedMin == RatingFilter.NO_MIN && storedMax == RatingFilter.NO_MAX -> allRatings
     storedMin == RatingFilter.NO_MIN -> "≤ $storedMax"
     storedMax == RatingFilter.NO_MAX -> "$storedMin+"
     else -> "$storedMin – $storedMax"
+}
+
+/**
+ * The theme chips to show: every theme with puzzles in the range, then any selected theme that
+ * has none there (with a count of 0), so an active filter can always be seen and turned off.
+ */
+internal fun themeChips(themeCounts: List<ThemeCount>, selectedThemes: Set<String>): List<ThemeCount> {
+    val listed = themeCounts.mapTo(HashSet()) { it.theme }
+    val missing = selectedThemes.filter { it !in listed }.sorted().map { ThemeCount(it, 0) }
+    return missing + themeCounts
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -76,7 +90,7 @@ fun FilterCatalogScreen(
     themeCounts: List<ThemeCount>,
     matchingUnsolvedCount: Int,
     onDraftChanged: (minRating: Int, maxRating: Int, themes: Set<String>) -> Unit,
-    onUpdateFilters: (minRating: Int, maxRating: Int, themes: Set<String>, jumpToPlay: Boolean) -> Unit,
+    onUpdateFilters: (minRating: Int, maxRating: Int, themes: Set<String>, jumpToPlay: Boolean, matchMyRating: Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     fun sliderRangeFor(storedMin: Int, storedMax: Int): ClosedFloatingPointRange<Float> =
@@ -86,16 +100,39 @@ fun FilterCatalogScreen(
         mutableStateOf(sliderRangeFor(preferences.minRating, preferences.maxRating))
     }
     var selectedThemes by remember { mutableStateOf(preferences.selectedThemes) }
+    // "My level": the range follows the user's rating; moving the slider or picking a preset ends it.
+    var matchMyRating by remember { mutableStateOf(preferences.matchMyRating) }
+    val myLevelMin = RatingFilter.matchMin(preferences.userRating)
+    val myLevelMax = RatingFilter.matchMax(preferences.userRating)
 
-    LaunchedEffect(preferences.minRating, preferences.maxRating, preferences.selectedThemes, ratingBounds) {
-        sliderRange = sliderRangeFor(preferences.minRating, preferences.maxRating)
+    LaunchedEffect(
+        preferences.effectiveMinRating,
+        preferences.effectiveMaxRating,
+        preferences.selectedThemes,
+        preferences.matchMyRating,
+        ratingBounds
+    ) {
+        sliderRange = sliderRangeFor(preferences.effectiveMinRating, preferences.effectiveMaxRating)
         selectedThemes = preferences.selectedThemes
+        matchMyRating = preferences.matchMyRating
     }
 
     val step = RatingFilter.STEP.toFloat()
     // A handle at either end of the slider means no limit on that side.
-    val minInt = ratingBounds.storedMin((sliderRange.start / step).roundToInt() * RatingFilter.STEP)
-    val maxInt = ratingBounds.storedMax((sliderRange.endInclusive / step).roundToInt() * RatingFilter.STEP)
+    val sliderMin = ratingBounds.storedMin((sliderRange.start / step).roundToInt() * RatingFilter.STEP)
+    val sliderMax = ratingBounds.storedMax((sliderRange.endInclusive / step).roundToInt() * RatingFilter.STEP)
+    // In "My level" the exact window is used, even where the slider clamps it to the catalog.
+    val minInt = if (matchMyRating) myLevelMin else sliderMin
+    val maxInt = if (matchMyRating) myLevelMax else sliderMax
+
+    /** Saves the selection; "My level" keeps the limits saved before it for when it is turned off. */
+    fun save(themes: Set<String>, play: Boolean) {
+        if (matchMyRating) {
+            onUpdateFilters(preferences.minRating, preferences.maxRating, themes, play, true)
+        } else {
+            onUpdateFilters(minInt, maxInt, themes, play, false)
+        }
+    }
 
     // Keep the match count live while the slider is dragged, before the range is saved.
     LaunchedEffect(minInt, maxInt, selectedThemes) {
@@ -126,14 +163,18 @@ fun FilterCatalogScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "%,d unsolved puzzles match".format(matchingUnsolvedCount),
+                    text = pluralStringResource(
+                        R.plurals.topics_matching_count,
+                        matchingUnsolvedCount,
+                        matchingUnsolvedCount
+                    ),
                     fontFamily = JetBrainsMonoFontFamily,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
                 )
             }
             Button(
-                onClick = { onUpdateFilters(minInt, maxInt, selectedThemes, true) },
+                onClick = { save(selectedThemes, play = true) },
                 enabled = matchingUnsolvedCount > 0,
                 shape = RoundedCornerShape(14.dp),
                 contentPadding = PaddingValues(start = 12.dp, top = 8.dp, end = 14.dp, bottom = 8.dp),
@@ -175,7 +216,11 @@ fun FilterCatalogScreen(
                         color = MaterialTheme.colorScheme.primaryContainer
                     ) {
                         Text(
-                            text = ratingRangeLabel(minInt, maxInt),
+                            text = if (matchMyRating) {
+                                stringResource(R.string.rating_preset_my_level_range, minInt, maxInt)
+                            } else {
+                                ratingRangeLabel(minInt, maxInt, stringResource(R.string.rating_range_all))
+                            },
                             fontFamily = JetBrainsMonoFontFamily,
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -186,8 +231,11 @@ fun FilterCatalogScreen(
 
                 RangeSlider(
                     value = sliderRange,
-                    onValueChange = { sliderRange = it },
-                    onValueChangeFinished = { onUpdateFilters(minInt, maxInt, selectedThemes, false) },
+                    onValueChange = {
+                        sliderRange = it
+                        matchMyRating = false
+                    },
+                    onValueChangeFinished = { save(selectedThemes, play = false) },
                     valueRange = ratingBounds.min.toFloat()..ratingBounds.max.toFloat(),
                     steps = ratingBounds.sliderSteps,
                     modifier = Modifier.testTag("rating_range_slider")
@@ -197,15 +245,26 @@ fun FilterCatalogScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    FilterChip(
+                        selected = matchMyRating,
+                        onClick = {
+                            matchMyRating = true
+                            sliderRange = sliderRangeFor(myLevelMin, myLevelMax)
+                            onUpdateFilters(preferences.minRating, preferences.maxRating, selectedThemes, false, true)
+                        },
+                        label = { Text(stringResource(R.string.rating_preset_my_level, RatingFilter.MATCH_WINDOW)) },
+                        modifier = Modifier.testTag("rating_preset_my_level")
+                    )
                     ratingPresets.forEach { preset ->
-                        val isSelected = minInt == preset.min && maxInt == preset.max
+                        val isSelected = !matchMyRating && minInt == preset.min && maxInt == preset.max
                         FilterChip(
                             selected = isSelected,
                             onClick = {
+                                matchMyRating = false
                                 sliderRange = sliderRangeFor(preset.min, preset.max)
-                                onUpdateFilters(preset.min, preset.max, selectedThemes, false)
+                                onUpdateFilters(preset.min, preset.max, selectedThemes, false, false)
                             },
-                            label = { Text(preset.label) }
+                            label = { Text(preset.labelRes?.let { stringResource(it) } ?: preset.label) }
                         )
                     }
                 }
@@ -239,7 +298,11 @@ fun FilterCatalogScreen(
                             text = if (selectedThemes.isEmpty()) {
                                 stringResource(R.string.themes_multiselect_hint)
                             } else {
-                                "${selectedThemes.size} selected"
+                                pluralStringResource(
+                                    R.plurals.themes_selected_count,
+                                    selectedThemes.size,
+                                    selectedThemes.size
+                                )
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -250,7 +313,7 @@ fun FilterCatalogScreen(
                         TextButton(
                             onClick = {
                                 selectedThemes = emptySet()
-                                onUpdateFilters(minInt, maxInt, emptySet(), false)
+                                save(emptySet(), play = false)
                             },
                             modifier = Modifier.testTag("clear_themes_button")
                         ) {
@@ -259,7 +322,8 @@ fun FilterCatalogScreen(
                     }
                 }
 
-                if (themeCounts.isEmpty()) {
+                val chips = themeChips(themeCounts, selectedThemes)
+                if (chips.isEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -274,7 +338,7 @@ fun FilterCatalogScreen(
                             modifier = Modifier.size(32.dp)
                         )
                         Text(
-                            text = "No themes available in this rating range",
+                            text = stringResource(R.string.themes_none_in_range),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -288,7 +352,7 @@ fun FilterCatalogScreen(
                             selected = selectedThemes.isEmpty(),
                             onClick = {
                                 selectedThemes = emptySet()
-                                onUpdateFilters(minInt, maxInt, emptySet(), false)
+                                save(emptySet(), play = false)
                             },
                             leadingIcon = if (selectedThemes.isEmpty()) {
                                 {
@@ -303,7 +367,7 @@ fun FilterCatalogScreen(
                             modifier = Modifier.testTag("theme_chip_all")
                         )
 
-                        themeCounts.forEach { tc ->
+                        chips.forEach { tc ->
                             val isSelected = tc.theme in selectedThemes
                             FilterChip(
                                 selected = isSelected,
@@ -314,7 +378,7 @@ fun FilterCatalogScreen(
                                         selectedThemes + tc.theme
                                     }
                                     selectedThemes = next
-                                    onUpdateFilters(minInt, maxInt, next, false)
+                                    save(next, play = false)
                                 },
                                 leadingIcon = if (isSelected) {
                                     {

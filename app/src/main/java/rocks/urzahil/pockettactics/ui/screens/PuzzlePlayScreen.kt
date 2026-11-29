@@ -33,10 +33,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Refresh
@@ -45,6 +47,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.FilterAltOff
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -58,12 +61,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -71,6 +79,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import rocks.urzahil.pockettactics.R
+import rocks.urzahil.pockettactics.chess.BoardState
 import rocks.urzahil.pockettactics.chess.PieceColor
 import rocks.urzahil.pockettactics.chess.PieceType
 import rocks.urzahil.pockettactics.chess.Square
@@ -102,6 +111,7 @@ fun PuzzlePlayScreen(
     onRevealSolution: () -> Unit,
     onRetryPuzzle: () -> Unit,
     onNextPuzzle: () -> Unit,
+    onReturnToSolution: () -> Unit,
     onStepBack: () -> Unit,
     onStepForward: () -> Unit,
     onJumpToPly: (Int) -> Unit,
@@ -174,7 +184,10 @@ fun PuzzlePlayScreen(
                         onPieceDrag = onPieceDrag,
                         onPromotionSelected = onPromotionSelected,
                         onDismissPromotion = onDismissPromotion,
-                        modifier = Modifier.widthIn(max = 540.dp)
+                        modifier = Modifier.widthIn(max = 540.dp),
+                        movableColor = activePuzzle.movableColor,
+                        moveSounds = preferences.moveSounds,
+                        haptics = preferences.haptics
                     )
                 }
 
@@ -202,13 +215,17 @@ fun PuzzlePlayScreen(
                         onStepForward = onStepForward,
                         onJumpToPly = onJumpToPly
                     )
-                    ThemeTagsCard(themes = activePuzzle.formattedThemes)
+                    ThemeTagsCard(
+                        activePuzzle = activePuzzle,
+                        hideUntilSolved = preferences.hideThemesUntilSolved
+                    )
                     PuzzleActionButtons(
                         activePuzzle = activePuzzle,
                         onRequestHint = onRequestHint,
                         onRevealSolution = onRevealSolution,
                         onRetryPuzzle = onRetryPuzzle,
-                        onNextPuzzle = onNextPuzzle
+                        onNextPuzzle = onNextPuzzle,
+                        onReturnToSolution = onReturnToSolution
                     )
                 }
             }
@@ -253,7 +270,10 @@ fun PuzzlePlayScreen(
                     onDismissPromotion = onDismissPromotion,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 480.dp)
+                        .widthIn(max = 480.dp),
+                    movableColor = activePuzzle.movableColor,
+                    moveSounds = preferences.moveSounds,
+                    haptics = preferences.haptics
                 )
 
                 PuzzleStatusBanner(
@@ -275,11 +295,13 @@ fun PuzzlePlayScreen(
                     onRevealSolution = onRevealSolution,
                     onRetryPuzzle = onRetryPuzzle,
                     onNextPuzzle = onNextPuzzle,
+                    onReturnToSolution = onReturnToSolution,
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 ThemeTagsCard(
-                    themes = activePuzzle.formattedThemes,
+                    activePuzzle = activePuzzle,
+                    hideUntilSolved = preferences.hideThemesUntilSolved,
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -386,7 +408,14 @@ private fun PuzzleStatusBanner(
     activePuzzle: ActivePuzzleState,
     modifier: Modifier = Modifier
 ) {
-    val (bgColor, contentColor, icon, message) = when (activePuzzle.status) {
+    val (bgColor, contentColor, icon, message) = if (activePuzzle.isExploring) {
+        Quad(
+            MaterialTheme.colorScheme.secondaryContainer,
+            MaterialTheme.colorScheme.onSecondaryContainer,
+            Icons.Default.Explore,
+            stringResource(R.string.status_exploring)
+        )
+    } else when (activePuzzle.status) {
         PuzzlePlayStatus.OPPONENT_MOVING -> Quad(
             MaterialTheme.colorScheme.surfaceContainer,
             MaterialTheme.colorScheme.onSurfaceVariant,
@@ -459,7 +488,7 @@ private fun PuzzleStatusBanner(
                     color = (if (deltaPositive) SuccessGreen else ErrorCrimson).copy(alpha = 0.18f)
                 ) {
                     Text(
-                        text = if (deltaPositive) "+$delta Elo" else "$delta Elo",
+                        text = stringResource(R.string.rating_delta_elo, delta),
                         fontFamily = JetBrainsMonoFontFamily,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
@@ -469,7 +498,11 @@ private fun PuzzleStatusBanner(
                 }
             } else if (!activePuzzle.isViewingLatest) {
                 Text(
-                    text = "Ply ${activePuzzle.viewPlyIndex}/${activePuzzle.boardHistory.lastIndex}",
+                    text = stringResource(
+                        R.string.ply_position,
+                        activePuzzle.viewPlyIndex,
+                        activePuzzle.boardHistory.lastIndex
+                    ),
                     fontFamily = JetBrainsMonoFontFamily,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -478,6 +511,10 @@ private fun PuzzleStatusBanner(
         }
     }
 }
+
+/** "24. " before a move White plays from [board], "24... " before one Black plays. */
+internal fun moveNumberPrefix(board: BoardState): String =
+    if (board.activeColor == PieceColor.WHITE) "${board.fullMoveNumber}. " else "${board.fullMoveNumber}... "
 
 @Composable
 private fun MoveHistoryStrip(
@@ -527,7 +564,8 @@ private fun MoveHistoryStrip(
                     activePuzzle.moveHistorySan.forEachIndexed { idx, san ->
                         val ply = idx + 1
                         val isActivePly = ply == activePuzzle.viewPlyIndex
-                        val prefix = if (idx == 0) "Setup: " else "${idx}. "
+                        // boardHistory[idx] is the position this move was played from.
+                        val prefix = activePuzzle.boardHistory.getOrNull(idx)?.let(::moveNumberPrefix).orEmpty()
                         Surface(
                             onClick = { onJumpToPly(ply) },
                             shape = RoundedCornerShape(8.dp),
@@ -575,125 +613,205 @@ private fun PuzzleActionButtons(
     onRevealSolution: () -> Unit,
     onRetryPuzzle: () -> Unit,
     onNextPuzzle: () -> Unit,
+    onReturnToSolution: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     if (activePuzzle.isFinished) {
-        Row(
-            modifier = modifier,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            if (activePuzzle.status == PuzzlePlayStatus.SOLUTION_REVEALED) {
-                OutlinedButton(
-                    onClick = onRetryPuzzle,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(50.dp)
-                        .testTag("retry_puzzle_button"),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Replay,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_retry))
-                }
-            }
-
-            Button(
-                onClick = onNextPuzzle,
-                modifier = Modifier
-                    .weight(1.4f)
-                    .height(50.dp)
-                    .testTag("next_puzzle_button"),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Text(stringResource(R.string.action_next_puzzle))
-                Spacer(Modifier.width(6.dp))
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+        Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FinishedPuzzleLinks(activePuzzle = activePuzzle, onReturnToSolution = onReturnToSolution)
+            FinishedPuzzleButtons(activePuzzle, onRetryPuzzle, onNextPuzzle)
         }
     } else {
-        Row(
-            modifier = modifier,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FilledTonalButton(
-                onClick = onRequestHint,
-                enabled = activePuzzle.isInteractive,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .testTag("hint_button"),
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Lightbulb,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    text = stringResource(R.string.action_hint),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+        SolvingButtons(activePuzzle, onRequestHint, onRevealSolution, onNextPuzzle, modifier)
+    }
+}
 
-            OutlinedButton(
-                onClick = onRevealSolution,
-                enabled = activePuzzle.status != PuzzlePlayStatus.OPPONENT_MOVING,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .testTag("solution_button"),
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Visibility,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    text = stringResource(R.string.action_solution),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+/** The puzzle's page on Lichess, where it can be discussed and analysed with the engine. */
+internal fun lichessPuzzleUrl(puzzleId: String): String = "https://lichess.org/training/$puzzleId"
 
-            OutlinedButton(
-                onClick = onNextPuzzle,
-                modifier = Modifier
-                    .height(48.dp)
-                    .testTag("skip_puzzle_button"),
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.SkipNext,
-                    contentDescription = stringResource(R.string.action_skip),
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+/**
+ * After a puzzle: back to its solution line once the board was explored, and links to the
+ * puzzle and to the game it was taken from on Lichess.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FinishedPuzzleLinks(
+    activePuzzle: ActivePuzzleState,
+    onReturnToSolution: () -> Unit
+) {
+    val uriHandler = LocalUriHandler.current
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (activePuzzle.isExploring) {
+            AssistChip(
+                onClick = onReturnToSolution,
+                label = { Text(stringResource(R.string.action_back_to_solution)) },
+                leadingIcon = { Icon(Icons.Default.Replay, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                modifier = Modifier.testTag("back_to_solution_button")
+            )
+        }
+        AssistChip(
+            onClick = { uriHandler.openUri(lichessPuzzleUrl(activePuzzle.puzzle.id)) },
+            label = { Text(stringResource(R.string.action_open_puzzle_on_lichess)) },
+            leadingIcon = {
+                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+            },
+            modifier = Modifier.testTag("open_on_lichess_button")
+        )
+        val gameUrl = activePuzzle.puzzle.gameUrl
+        if (gameUrl.startsWith("https://lichess.org/")) {
+            AssistChip(
+                onClick = { uriHandler.openUri(gameUrl) },
+                label = { Text(stringResource(R.string.action_open_game_on_lichess)) },
+                leadingIcon = {
+                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                },
+                modifier = Modifier.testTag("open_game_on_lichess_button")
+            )
         }
     }
 }
 
+@Composable
+private fun FinishedPuzzleButtons(
+    activePuzzle: ActivePuzzleState,
+    onRetryPuzzle: () -> Unit,
+    onNextPuzzle: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (activePuzzle.status == PuzzlePlayStatus.SOLUTION_REVEALED) {
+            OutlinedButton(
+                onClick = onRetryPuzzle,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(50.dp)
+                    .testTag("retry_puzzle_button"),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Replay,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.action_retry))
+            }
+        }
+
+        Button(
+            onClick = onNextPuzzle,
+            modifier = Modifier
+                .weight(1.4f)
+                .height(50.dp)
+                .testTag("next_puzzle_button"),
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            Text(stringResource(R.string.action_next_puzzle))
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SolvingButtons(
+    activePuzzle: ActivePuzzleState,
+    onRequestHint: () -> Unit,
+    onRevealSolution: () -> Unit,
+    onNextPuzzle: () -> Unit,
+    modifier: Modifier
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FilledTonalButton(
+            onClick = onRequestHint,
+            enabled = activePuzzle.isInteractive,
+            modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .testTag("hint_button"),
+            shape = RoundedCornerShape(14.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Lightbulb,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = stringResource(R.string.action_hint),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        OutlinedButton(
+            onClick = onRevealSolution,
+            enabled = activePuzzle.status != PuzzlePlayStatus.OPPONENT_MOVING,
+            modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .testTag("solution_button"),
+            shape = RoundedCornerShape(14.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Visibility,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = stringResource(R.string.action_solution),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        OutlinedButton(
+            onClick = onNextPuzzle,
+            modifier = Modifier
+                .height(48.dp)
+                .testTag("skip_puzzle_button"),
+            shape = RoundedCornerShape(14.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.SkipNext,
+                contentDescription = stringResource(R.string.action_skip),
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+/**
+ * The puzzle's themes. With [hideUntilSolved] they stay covered while it is being solved, since
+ * "Fork" or "Smothered mate" gives the answer away; a tap shows them for this puzzle anyway.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ThemeTagsCard(
-    themes: List<String>,
+    activePuzzle: ActivePuzzleState,
+    hideUntilSolved: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val themes = activePuzzle.formattedThemes
     if (themes.isEmpty()) return
+    var revealedFor by rememberSaveable { mutableStateOf<String?>(null) }
+    val hidden = hideUntilSolved && !activePuzzle.isFinished && revealedFor != activePuzzle.puzzle.id
     Surface(
         modifier = modifier.testTag("puzzle_themes_card"),
         shape = RoundedCornerShape(16.dp),
@@ -704,10 +822,22 @@ private fun ThemeTagsCard(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "THEMES",
+                text = stringResource(R.string.themes_card_title),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (hidden) {
+                TextButton(
+                    onClick = { revealedFor = activePuzzle.puzzle.id },
+                    contentPadding = PaddingValues(horizontal = 0.dp),
+                    modifier = Modifier.testTag("reveal_themes_button")
+                ) {
+                    Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.themes_hidden_until_solved))
+                }
+                return@Column
+            }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -777,7 +907,7 @@ private fun MonthlyRefreshBanner(
             IconButton(onClick = onDismiss) {
                 Icon(
                     imageVector = Icons.Default.Close,
-                    contentDescription = "Dismiss",
+                    contentDescription = stringResource(R.string.cd_dismiss),
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -849,7 +979,7 @@ private fun EmptyDatabaseOnboarding(
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = "100% OFFLINE AFTER DOWNLOAD",
+                                text = stringResource(R.string.onboarding_offline_badge),
                                 fontFamily = JetBrainsMonoFontFamily,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFFC5F2D5)

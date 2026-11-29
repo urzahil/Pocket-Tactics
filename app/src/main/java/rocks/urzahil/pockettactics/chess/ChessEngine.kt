@@ -271,6 +271,13 @@ object ChessEngine {
         )
     }
 
+    /** Whether [move] takes a piece, en passant included (the captured pawn is not on [ChessMove.to]). */
+    fun isCapture(state: BoardState, move: ChessMove): Boolean {
+        if (state.pieceAt(move.to) != null) return true
+        val piece = state.pieceAt(move.from) ?: return false
+        return piece.type == PieceType.PAWN && move.to == state.enPassantSquare && move.from.file != move.to.file
+    }
+
     /**
      * Converts a legal move into standard algebraic notation (SAN), e.g., "Nf6+", "Qxf7#", "O-O", "e8=Q".
      */
@@ -288,8 +295,7 @@ object ChessEngine {
             return (if (move.to.file == 6) "O-O" else "O-O-O") + checkSuffix
         }
 
-        val isCapture = state.pieceAt(move.to) != null ||
-            (piece.type == PieceType.PAWN && move.to == state.enPassantSquare && move.from.file != move.to.file)
+        val isCapture = isCapture(state, move)
 
         val sb = StringBuilder()
         if (piece.type == PieceType.PAWN) {
