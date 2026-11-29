@@ -1,6 +1,8 @@
 package rocks.urzahil.pockettactics.ui
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
@@ -106,10 +108,16 @@ data class FilterSelection(val minRating: Int, val maxRating: Int, val themes: S
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class MainViewModel(
     private val repository: PuzzleRepository,
-    private val downloadController: DownloadController
+    private val downloadController: DownloadController,
+    /** Survives the process being killed in the background, unlike the rest of this state. */
+    private val savedState: SavedStateHandle = SavedStateHandle()
 ) : ViewModel() {
 
-    private val _selectedDestination = MutableStateFlow(AppDestination.PLAY)
+    private val _selectedDestination = MutableStateFlow(
+        savedState.get<String>(KEY_DESTINATION)
+            ?.let { name -> AppDestination.entries.firstOrNull { it.name == name } }
+            ?: AppDestination.PLAY
+    )
     val selectedDestination: StateFlow<AppDestination> = _selectedDestination.asStateFlow()
 
     /**
@@ -233,6 +241,7 @@ class MainViewModel(
 
     init {
         viewModelScope.launch {
+            restoreSavedPuzzle()
             stats.collect { dbStats ->
                 if (dbStats.unsolvedCount > 0 && _activePuzzle.value == null && !_isLoadingPuzzle.value) {
                     loadNextPuzzle()
@@ -243,6 +252,16 @@ class MainViewModel(
 
     fun selectDestination(destination: AppDestination) {
         _selectedDestination.value = destination
+        savedState[KEY_DESTINATION] = destination.name
+    }
+
+    /** After the process was killed: starts the puzzle that was on the board over again. */
+    private suspend fun restoreSavedPuzzle() {
+        val puzzleId = savedState.get<String>(KEY_PUZZLE_ID) ?: return
+        val puzzle = repository.getPuzzleById(puzzleId)
+        // A solved puzzle was finished; the next one loads as usual.
+        if (puzzle == null || puzzle.isSolved || _activePuzzle.value != null) return
+        startPuzzle(puzzle, alreadyRated = savedState.get<Boolean>(KEY_PUZZLE_RATED) == true)
     }
 
     fun dismissRefreshBanner() {
@@ -262,7 +281,7 @@ class MainViewModel(
         viewModelScope.launch {
             repository.setFilters(minRating, maxRating, themes)
             if (jumpToPlay) {
-                _selectedDestination.value = AppDestination.PLAY
+                selectDestination(AppDestination.PLAY)
                 loadNextPuzzle(overrideMin = minRating, overrideMax = maxRating, overrideThemes = themes)
             }
         }
@@ -297,7 +316,6 @@ class MainViewModel(
     ) {
         puzzleTransitionJob?.cancel()
         wrongFlashJob?.cancel()
-        recordAbandonedAttemptIfNeeded()
 
         val prefs = preferences.value
         val minR = overrideMin ?: prefs.minRating
@@ -325,26 +343,29 @@ class MainViewModel(
     }
 
     fun retryCurrentPuzzle() {
-        recordAbandonedAttemptIfNeeded()
         val current = _activePuzzle.value ?: return
         startPuzzle(current.puzzle, alreadyRated = current.hasRecordedRating)
     }
 
     /**
-     * Solving after a mistake or a hint costs rating, so leaving such a puzzle unfinished
-     * (Next or Retry) must cost the same; otherwise skipping would dodge every loss.
+     * As on Lichess, a puzzle is missed from the first mistake or hint, and the miss is rated
+     * right then. Rating it only on Next or Retry let closing the app, or the system killing it,
+     * dodge the loss. Solving it afterwards marks it solved without rating it again.
      */
-    private fun recordAbandonedAttemptIfNeeded() {
-        val state = _activePuzzle.value ?: return
-        if (state.isFinished || state.hasRecordedRating) return
-        if (state.mistakes == 0 && !state.usedHint) return
-        _activePuzzle.update { it?.copy(hasRecordedRating = true) }
+    private fun rateMissOnce(state: ActivePuzzleState, mistakes: Int, usedHint: Boolean) {
+        if (state.hasRecordedRating) return
+        val puzzleId = state.puzzle.id
+        _activePuzzle.update { if (it?.puzzle?.id == puzzleId) it.copy(hasRecordedRating = true) else it }
+        savedState[KEY_PUZZLE_RATED] = true
         viewModelScope.launch {
-            repository.recordPuzzleFailedAttempt(
+            val (_, delta) = repository.recordPuzzleFailedAttempt(
                 puzzle = state.puzzle,
-                mistakes = state.mistakes,
-                usedHint = state.usedHint
+                mistakes = mistakes,
+                usedHint = usedHint
             )
+            _activePuzzle.update { curr ->
+                if (curr?.puzzle?.id == puzzleId) curr.copy(lastRatingDelta = delta) else curr
+            }
         }
     }
 
@@ -376,6 +397,8 @@ class MainViewModel(
             .map { ThemeFormatter.format(it) }
             .filter { it.isNotEmpty() }
 
+        savedState[KEY_PUZZLE_ID] = puzzle.id
+        savedState[KEY_PUZZLE_RATED] = alreadyRated
         _activePuzzle.value = ActivePuzzleState(
             puzzle = puzzle,
             playerColor = playerColor,
@@ -619,6 +642,7 @@ class MainViewModel(
                     status = PuzzlePlayStatus.WRONG_MOVE
                 )
             }
+            rateMissOnce(state, mistakes = state.mistakes + 1, usedHint = state.usedHint)
             wrongFlashJob = viewModelScope.launch {
                 delay(700L)
                 _activePuzzle.update { it?.copy(wrongMoveSquares = null) }
@@ -646,6 +670,7 @@ class MainViewModel(
                 legalTargetsFromSelected = ChessEngine.legalMovesFrom(it.displayedBoard, expectedMove.from)
             )
         }
+        rateMissOnce(state, mistakes = state.mistakes, usedHint = true)
     }
 
     fun revealSolution() {
@@ -669,7 +694,6 @@ class MainViewModel(
             idx++
         }
 
-        val shouldRateMiss = !state.hasRecordedRating
         val currentPly = state.viewPlyIndex.coerceIn(0, history.lastIndex)
         _activePuzzle.update {
             it?.copy(
@@ -691,18 +715,7 @@ class MainViewModel(
             )
         }
 
-        if (shouldRateMiss) {
-            viewModelScope.launch {
-                val (_, delta) = repository.recordPuzzleFailedAttempt(
-                    puzzle = state.puzzle,
-                    mistakes = state.mistakes + 1,
-                    usedHint = true
-                )
-                _activePuzzle.update { curr ->
-                    if (curr?.puzzle?.id == state.puzzle.id) curr.copy(lastRatingDelta = delta) else curr
-                }
-            }
-        }
+        rateMissOnce(state, mistakes = state.mistakes + 1, usedHint = true)
     }
 
     fun stepHistoryBack() {
@@ -742,10 +755,14 @@ class MainViewModel(
         /** How often catalog counts are re-read while an import is writing to the catalog. */
         const val IMPORT_REFRESH_MS = 15_000L
 
+        private const val KEY_DESTINATION = "destination"
+        private const val KEY_PUZZLE_ID = "puzzle_id"
+        private const val KEY_PUZZLE_RATED = "puzzle_rated"
+
         val Factory = viewModelFactory {
             initializer {
                 val app = this[APPLICATION_KEY] as PocketTacticsApplication
-                MainViewModel(app.repository, WorkManagerDownloadController(app))
+                MainViewModel(app.repository, WorkManagerDownloadController(app), createSavedStateHandle())
             }
         }
     }

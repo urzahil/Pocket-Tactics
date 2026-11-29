@@ -1,6 +1,7 @@
 package rocks.urzahil.pockettactics
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -10,6 +11,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -57,14 +59,34 @@ import rocks.urzahil.pockettactics.ui.screens.PuzzlePlayScreen
 import rocks.urzahil.pockettactics.ui.theme.PocketTacticsTheme
 
 class MainActivity : ComponentActivity() {
+    private val viewModel: MainViewModel by viewModels { MainViewModel.Factory }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // A restored activity keeps the screen it was on rather than re-applying the old intent.
+        if (savedInstanceState == null) handleIntent(intent)
         setContent {
             PocketTacticsTheme {
-                PocketTacticsApp()
+                PocketTacticsApp(viewModel)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_LIBRARY, false) == true) {
+            viewModel.selectDestination(AppDestination.LIBRARY)
+        }
+    }
+
+    companion object {
+        /** Set by the download notification: open the Library screen, which shows the progress. */
+        const val EXTRA_OPEN_LIBRARY = "rocks.urzahil.pockettactics.OPEN_LIBRARY"
     }
 }
 

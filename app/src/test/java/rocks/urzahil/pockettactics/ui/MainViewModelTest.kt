@@ -15,6 +15,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlin.io.path.createTempDirectory
+import androidx.lifecycle.SavedStateHandle
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -73,8 +74,10 @@ class MainViewModelTest {
 
     private fun sq(name: String) = requireNotNull(Square.fromAlgebraic(name))
 
-    private suspend fun TestScope.newViewModel(vararg rows: String = arrayOf(SamplePuzzles.MATE_ROW)):
-        Pair<MainViewModel, PuzzleRepository> {
+    private suspend fun TestScope.newViewModel(
+        vararg rows: String = arrayOf(SamplePuzzles.MATE_ROW),
+        savedState: SavedStateHandle = SavedStateHandle()
+    ): Pair<MainViewModel, PuzzleRepository> {
         val dao = db.puzzleDao()
         val parsed = rows.map { SamplePuzzles.parse(it) }
         dao.insertBatchWithThemes(parsed.map { it.first }, parsed.flatMap { it.second })
@@ -89,7 +92,7 @@ class MainViewModelTest {
                 archiveDir = createTempDirectory("archive").toFile()
             )
         )
-        val vm = MainViewModel(repository, downloads)
+        val vm = MainViewModel(repository, downloads, savedState)
         advanceUntilIdle() // loads the first puzzle and plays the opponent's setup move
         return vm to repository
     }
@@ -162,6 +165,71 @@ class MainViewModelTest {
         assertFalse(history.last().solvedCleanly)
         assertEquals("00008", history.last().puzzleId)
         assertEquals(0, repository.statsFlow.first().solvedCount)
+    }
+
+    @Test
+    fun `a mistake is rated at once, so closing the app cannot dodge it`() = runTest(dispatcher) {
+        val (vm, _) = newViewModel()
+
+        vm.play("h2", "g3"); advanceUntilIdle()
+
+        val miss = ratedAttempts().single()
+        assertFalse(miss.solvedCleanly)
+        assertEquals(1, miss.mistakes)
+        assertTrue(vm.activePuzzle.value!!.hasRecordedRating)
+
+        // A second mistake and a hint do not rate it again.
+        vm.play("h2", "g3"); advanceUntilIdle()
+        vm.requestHint(); advanceUntilIdle()
+        assertEquals(1, ratedAttempts().size)
+    }
+
+    @Test
+    fun `a hint is rated as a miss at once and the solve after it is not rated`() = runTest(dispatcher) {
+        val (vm, repository) = newViewModel()
+
+        vm.requestHint(); advanceUntilIdle()
+        assertTrue(ratedAttempts().single().usedHint)
+
+        vm.play("e6", "e7"); advanceUntilIdle()
+        vm.play("b3", "c1"); advanceUntilIdle()
+        vm.play("h6", "c1"); advanceUntilIdle()
+
+        assertEquals(PuzzlePlayStatus.SOLVED, vm.activePuzzle.value!!.status)
+        assertTrue("the miss's rating change is shown", vm.activePuzzle.value!!.lastRatingDelta!! < 0)
+        assertEquals(1, ratedAttempts().size)
+        assertEquals(1, repository.statsFlow.first().solvedCount)
+    }
+
+    @Test
+    fun `the screen and the puzzle on the board survive the process being killed`() = runTest(dispatcher) {
+        val savedState = SavedStateHandle()
+        val (vm, _) = newViewModel(SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW, savedState = savedState)
+        val puzzleId = vm.activePuzzle.value!!.puzzle.id
+        vm.play("a1", "a2") // no legal move there: nothing happens
+        vm.requestHint(); advanceUntilIdle()
+        vm.selectDestination(AppDestination.DASHBOARD)
+
+        // A new ViewModel over the same database and saved state, as after the process died.
+        val restored = MainViewModel(
+            PuzzleRepository(
+                puzzleDao = db.puzzleDao(),
+                progressDao = progressDb.progressDao(),
+                preferencesStore = PreferencesStore(InMemoryPreferencesDataStore()),
+                downloader = LichessDownloader(
+                    db.puzzleDao(),
+                    SolvedLedger.of(progressDb.progressDao()),
+                    archiveDir = createTempDirectory("archive").toFile()
+                )
+            ),
+            downloads,
+            savedState
+        )
+        advanceUntilIdle()
+
+        assertEquals(AppDestination.DASHBOARD, restored.selectedDestination.value)
+        assertEquals(puzzleId, restored.activePuzzle.value!!.puzzle.id)
+        assertTrue("already rated, so solving it now is not rated again", restored.activePuzzle.value!!.hasRecordedRating)
     }
 
     @Test
