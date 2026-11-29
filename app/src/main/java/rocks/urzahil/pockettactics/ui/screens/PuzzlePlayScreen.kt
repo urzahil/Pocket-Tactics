@@ -978,7 +978,7 @@ fun DownloadStatusCard(
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    if (progress.puzzlesImported > 0) {
+                    if (progress.isRunning && progress.puzzlesImported > 0) {
                         Text(
                             text = "%,d".format(progress.puzzlesImported),
                             fontFamily = JetBrainsMonoFontFamily,
