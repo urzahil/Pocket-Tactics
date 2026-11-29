@@ -72,7 +72,7 @@ class LichessDownloader(
         val streamingText = if (isRefresh) {
             "Refreshing catalog (solved progress preserved)…"
         } else {
-            "Streaming full Lichess archive…"
+            "Downloading archive…"
         }
         onProgress(DownloadProgress(isRunning = true, statusText = "Connecting to Lichess database…"))
 
@@ -121,7 +121,7 @@ class LichessDownloader(
                     DownloadProgress(
                         isRunning = true,
                         puzzlesImported = importedCount,
-                        statusText = "Removing puzzles no longer in the Lichess archive…"
+                        statusText = "Removing puzzles no longer in the archive…"
                     )
                 )
                 puzzleDao.pruneCatalogToImport(importId)
