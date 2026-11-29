@@ -20,7 +20,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -42,11 +41,12 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import rocks.urzahil.pockettactics.R
-import rocks.urzahil.pockettactics.data.ThemeCount
-import rocks.urzahil.pockettactics.data.ThemeFormatter
 import rocks.urzahil.pockettactics.data.RatingBounds
 import rocks.urzahil.pockettactics.data.RatingFilter
+import rocks.urzahil.pockettactics.data.ThemeCount
+import rocks.urzahil.pockettactics.data.ThemeFormatter
 import rocks.urzahil.pockettactics.data.UserPreferences
+import rocks.urzahil.pockettactics.ui.icons.Tune
 import rocks.urzahil.pockettactics.ui.theme.JetBrainsMonoFontFamily
 import kotlin.math.roundToInt
 

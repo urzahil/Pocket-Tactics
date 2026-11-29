@@ -131,7 +131,7 @@ class MainViewModel(
     private val repository: PuzzleRepository,
     private val downloadController: DownloadController,
     /** Survives the process being killed in the background, unlike the rest of this state. */
-    private val savedState: SavedStateHandle = SavedStateHandle()
+    private val savedState: SavedStateHandle
 ) : ViewModel() {
 
     private val _selectedDestination = MutableStateFlow(

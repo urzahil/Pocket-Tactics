@@ -1,4 +1,4 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">Pocket Tactics</string>
 
     <!-- Navigation -->
@@ -31,7 +31,7 @@
     <string name="action_open_puzzle_on_lichess">Puzzle on Lichess</string>
     <string name="action_open_game_on_lichess">Source game</string>
     <string name="ply_position">Ply %1$d/%2$d</string>
-    <string name="rating_delta_elo">%1$+d Elo</string>
+    <string name="rating_delta_elo" tools:ignore="PluralsCandidate">%1$+d Elo</string>
     <string name="themes_card_title">THEMES</string>
     <string name="themes_hidden_until_solved">Hidden until solved: tap to show</string>
     <string name="onboarding_offline_badge">100% OFFLINE AFTER DOWNLOAD</string>
@@ -70,7 +70,6 @@
     <string name="rating_chart_empty_title">No Rating History Yet</string>
     <string name="rating_chart_empty_body">Solve your first puzzle to start tracking your Elo rating curve and theme accuracy.</string>
     <string name="current_rating_label">Tactical Rating</string>
-    <string name="peak_rating_label">Peak</string>
     <string name="accuracy_label">Accuracy</string>
     <string name="best_streak_label">Best Streak</string>
     <string name="highest_solved_label">Hardest Solved</string>

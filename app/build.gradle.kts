@@ -91,7 +91,9 @@ room { schemaDirectory("$projectDir/schemas") }
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
   implementation(libs.androidx.activity.compose)
-  implementation(libs.androidx.compose.material.icons.extended)
+  // The few icons beyond the core set are copied into ui/icons rather than pulling in the
+  // extended set, whose thousands of icons slow down debug builds and test packaging.
+  implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.ui)
   implementation(libs.androidx.compose.ui.graphics)

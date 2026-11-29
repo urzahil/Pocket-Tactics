@@ -5,7 +5,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,13 +18,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +52,8 @@ import rocks.urzahil.pockettactics.data.BoardStyle
 import rocks.urzahil.pockettactics.data.DatabaseStats
 import rocks.urzahil.pockettactics.data.DownloadProgress
 import rocks.urzahil.pockettactics.data.UserPreferences
+import rocks.urzahil.pockettactics.ui.icons.CloudDownload
+import rocks.urzahil.pockettactics.ui.icons.Schedule
 import rocks.urzahil.pockettactics.ui.theme.JetBrainsMonoFontFamily
 import rocks.urzahil.pockettactics.ui.theme.SuccessGreen
 import rocks.urzahil.pockettactics.ui.theme.WarningAmber

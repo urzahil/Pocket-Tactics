@@ -20,13 +20,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.TrendingDown
-import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.EmojiEvents
-import androidx.compose.material.icons.filled.LocalFireDepartment
-import androidx.compose.material.icons.outlined.Insights
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +55,11 @@ import rocks.urzahil.pockettactics.data.RatingHistoryEntity
 import rocks.urzahil.pockettactics.data.ThemeFormatter
 import rocks.urzahil.pockettactics.data.ThemePerformanceStats
 import rocks.urzahil.pockettactics.data.UserPreferences
+import rocks.urzahil.pockettactics.ui.icons.EmojiEvents
+import rocks.urzahil.pockettactics.ui.icons.Insights
+import rocks.urzahil.pockettactics.ui.icons.LocalFireDepartment
+import rocks.urzahil.pockettactics.ui.icons.TrendingDown
+import rocks.urzahil.pockettactics.ui.icons.TrendingUp
 import rocks.urzahil.pockettactics.ui.theme.ErrorCrimson
 import rocks.urzahil.pockettactics.ui.theme.JetBrainsMonoFontFamily
 import rocks.urzahil.pockettactics.ui.theme.SuccessGreen

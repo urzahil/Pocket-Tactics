@@ -77,6 +77,8 @@ class LichessDownloader(
     private val clock: () -> Long = System::currentTimeMillis,
     /** Pause before retry number [attempt] (1-based) after a failure. */
     private val retryDelayMs: (attempt: Int) -> Long = { attempt -> minOf(2_000L shl (attempt - 1), 30_000L) },
+    /** Free bytes on [File]'s volume; the app counts clearable caches too (see PocketTacticsApplication). */
+    //noinspection UsableSpace
     private val freeSpace: (File) -> Long = { it.usableSpace },
     /** Shrinks the database's write-ahead log after an import has written through it. */
     private val compactLog: () -> Unit = {},
