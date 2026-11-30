@@ -52,7 +52,7 @@
     <string name="rating_preset_all">All</string>
     <string name="rating_range_all">All ratings</string>
     <string name="rating_preset_my_level">My level ±%1$d</string>
-    <string name="rating_preset_my_level_range">My level · %1$d – %2$d</string>
+    <string name="rating_preset_my_level_range">%1$d – %2$d</string>
     <string name="themes_none_in_range">No themes available in this rating range</string>
     <string name="themes_counting">Counting puzzles per theme… (once, after an update or an interrupted download)</string>
     <plurals name="topics_matching_count">
