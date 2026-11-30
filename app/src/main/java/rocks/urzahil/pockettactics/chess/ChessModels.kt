@@ -12,13 +12,13 @@ enum class PieceColor {
     fun displayName(): String = if (this == WHITE) "White" else "Black"
 }
 
-enum class PieceType(val fenChar: Char, val sanSymbol: String, val uciPromoChar: Char) {
-    PAWN('p', "", 'p'),
-    KNIGHT('n', "N", 'n'),
-    BISHOP('b', "B", 'b'),
-    ROOK('r', "R", 'r'),
-    QUEEN('q', "Q", 'q'),
-    KING('k', "K", 'k');
+enum class PieceType(val sanSymbol: String, val uciPromoChar: Char) {
+    PAWN("", 'p'),
+    KNIGHT("N", 'n'),
+    BISHOP("B", 'b'),
+    ROOK("R", 'r'),
+    QUEEN("Q", 'q'),
+    KING("K", 'k');
 
     companion object {
         fun fromFenChar(c: Char): PieceType? = when (c.lowercaseChar()) {
@@ -42,9 +42,6 @@ enum class PieceType(val fenChar: Char, val sanSymbol: String, val uciPromoChar:
 }
 
 data class Piece(val color: PieceColor, val type: PieceType) {
-    fun toFenChar(): Char =
-        if (color == PieceColor.WHITE) type.fenChar.uppercaseChar() else type.fenChar
-
     @DrawableRes
     fun drawableRes(): Int = when (color) {
         PieceColor.WHITE -> when (type) {
@@ -64,8 +61,6 @@ data class Piece(val color: PieceColor, val type: PieceType) {
             PieceType.PAWN -> R.drawable.ic_piece_bp
         }
     }
-
-    fun accessibleName(): String = "${color.displayName()} ${type.name.lowercase().replaceFirstChar { it.uppercase() }}"
 
     /** The piece's spoken name, e.g. "white knight", for screen readers. */
     @StringRes
