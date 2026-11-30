@@ -55,8 +55,17 @@ interface ProgressDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSolvedRecord(record: SolvedPuzzleEntity)
 
+    /** Returns the new row's id. */
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertRatingHistory(entry: RatingHistoryEntity)
+    suspend fun insertRatingHistory(entry: RatingHistoryEntity): Long
+
+    /** Whether [puzzleId] was ever rated. A puzzle is rated once, whether solved or missed. */
+    @Query("SELECT EXISTS (SELECT 1 FROM rating_history WHERE puzzleId = :puzzleId)")
+    suspend fun hasRatingFor(puzzleId: String): Boolean
+
+    /** The latest rated attempt, whose ratingAfter is the user's current rating. */
+    @Query("SELECT * FROM rating_history ORDER BY id DESC LIMIT 1")
+    suspend fun latestRatingHistory(): RatingHistoryEntity?
 
     /** Blocking, for the catalog migration that moves progress out of the old database. */
     @Insert(onConflict = OnConflictStrategy.IGNORE)

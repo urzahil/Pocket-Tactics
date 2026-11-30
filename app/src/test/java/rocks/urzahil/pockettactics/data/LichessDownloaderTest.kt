@@ -36,6 +36,7 @@ class LichessDownloaderTest {
     private var now = 1_000L
     private var freeBytes = Long.MAX_VALUE
     private var logCompactions = 0
+    private val logged = mutableListOf<String>()
 
     /** What the server answers next; once empty, it serves [archive] and honours Range requests. */
     private val script = ArrayDeque<(RecordedRequest) -> MockResponse>()
@@ -71,7 +72,8 @@ class LichessDownloaderTest {
         freeSpace = { freeBytes },
         compactLog = { logCompactions++ },
         catalogBytes = { catalogBytes },
-        isStorageFull = { it is StorageFull }
+        isStorageFull = { it is StorageFull },
+        log = { logged += it }
     )
 
     private fun solve(id: String) = runBlocking {
@@ -329,5 +331,78 @@ class LichessDownloaderTest {
         assertDownloadFails(isRefresh = false)
 
         assertTrue(archiveDir.listFiles().isNullOrEmpty())
+    }
+
+    @Test
+    fun `an archive whose columns moved is not imported and the catalog is kept`() {
+        publish(SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW)
+        download()
+        val generation = runBlocking { dao.catalogGeneration() }
+
+        archive = zstd(
+            SamplePuzzles.csv(SamplePuzzles.FORK_ROW)
+                .replaceFirst("Rating,RatingDeviation", "RatingDeviation,Rating")
+        )
+        val error = assertDownloadFails()
+
+        assertTrue(error.message!!, error.message!!.contains("format"))
+        assertEquals(setOf("00008", "0000D"), dao.puzzles.keys)
+        assertEquals("the theme counts were left current", generation, runBlocking { dao.catalogGeneration() })
+        assertTrue(archiveDir.listFiles().isNullOrEmpty())
+    }
+
+    @Test
+    fun `an archive with many unreadable rows does not remove puzzles missing from it`() {
+        publish(SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW)
+        download()
+
+        publish(SamplePuzzles.ENDGAME_ROW, SamplePuzzles.FORK_ROW, "BAD,fen,e2e4,notANumber,1,1,1,fork,")
+        val error = assertDownloadFails()
+
+        assertTrue(error.message!!, error.message!!.startsWith("1 of 3 puzzles in the archive could not be read"))
+        assertTrue("00008 was kept though the archive lacks it", "00008" in dao.puzzles)
+        assertTrue("readable rows were still imported", "0008Q" in dao.puzzles)
+        runBlocking { assertTrue("theme counts are rebuilt later", !dao.themeCountsReady()) }
+    }
+
+    @Test
+    fun `an archive far smaller than the catalog does not replace it`() {
+        publish(*allRows)
+        download()
+
+        publish(SamplePuzzles.FORK_ROW)
+        val error = assertDownloadFails()
+
+        assertTrue(error.message!!, error.message!!.contains("far fewer"))
+        assertEquals(3, dao.puzzles.size)
+    }
+
+    @Test
+    fun `a resumed part of a different size of file starts the download over`() {
+        publish(*allRows)
+        val half = archive.size / 2
+        script += dropAfter(half)
+        script += {
+            MockResponse()
+                .setResponseCode(206)
+                .setHeader("ETag", etag)
+                .setHeader("Content-Range", "bytes $half-${archive.size + 9}/${archive.size + 10}")
+                .setBody(Buffer().write(archive.copyOfRange(half, archive.size)))
+        }
+
+        assertEquals(3, download())
+
+        server.takeRequest()
+        assertEquals("bytes=$half-", server.takeRequest().getHeader("Range"))
+        assertNull("the saved part was dropped", server.takeRequest().getHeader("Range"))
+    }
+
+    @Test
+    fun `a completed import is summarised for checking the storage estimate`() {
+        publish(*allRows)
+        download()
+
+        val summary = logged.single()
+        assertTrue(summary, summary.startsWith("Imported 3 puzzles (0 unreadable rows)"))
     }
 }

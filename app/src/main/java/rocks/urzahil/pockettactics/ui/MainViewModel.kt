@@ -1,5 +1,6 @@
 package rocks.urzahil.pockettactics.ui
 
+import android.util.Log
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.createSavedStateHandle
@@ -30,6 +31,7 @@ import rocks.urzahil.pockettactics.data.ThemePerformanceStats
 import rocks.urzahil.pockettactics.data.UserPreferences
 import rocks.urzahil.pockettactics.download.DownloadController
 import rocks.urzahil.pockettactics.download.WorkManagerDownloadController
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -275,8 +277,15 @@ class MainViewModel(
     private var puzzleTransitionJob: Job? = null
     private var wrongFlashJob: Job? = null
 
+    /** The puzzle load in progress, if any; a newer load or a puzzle opened directly cancels it. */
+    private var loadJob: Job? = null
+
+    /** Puzzles found unplayable this session, e.g. with a bad FEN; they are not offered again. */
+    private val rejectedPuzzleIds = mutableSetOf<String>()
+
     init {
         viewModelScope.launch {
+            repository.reconcileRating()
             restoreSavedPuzzle()
             // Not the stats: counting the whole catalog takes seconds on a cold start.
             repository.hasUnsolvedFlow.polledWhileImporting().collect { hasUnsolved ->
@@ -304,9 +313,20 @@ class MainViewModel(
     private suspend fun restoreSavedPuzzle() {
         val puzzleId = savedState.get<String>(KEY_PUZZLE_ID) ?: return
         val puzzle = repository.getPuzzleById(puzzleId)
-        // A solved puzzle was finished; the next one loads as usual.
-        if (puzzle == null || puzzle.isSolved || _activePuzzle.value != null) return
-        startPuzzle(puzzle, alreadyRated = savedState.get<Boolean>(KEY_PUZZLE_RATED) == true)
+        // A solved puzzle was finished; the next one loads as usual. So does one the user asked
+        // for meanwhile.
+        if (puzzle == null || puzzle.isSolved || _activePuzzle.value != null || loadJob != null) return
+        val missed = savedState.get<Boolean>(KEY_PUZZLE_RATED) == true
+        if (missed) {
+            // The miss was saved here before it was written to the rating history, so the
+            // process may have died in between. Rating it again does nothing if it was written.
+            repository.recordPuzzleFailedAttempt(
+                puzzle = puzzle,
+                mistakes = savedState.get<Int>(KEY_MISS_MISTAKES) ?: 1,
+                usedHint = savedState.get<Boolean>(KEY_MISS_HINT) == true
+            )
+        }
+        startPuzzle(puzzle, alreadyRated = missed || repository.hasBeenRated(puzzle.id))
     }
 
     fun dismissRefreshBanner() {
@@ -390,27 +410,59 @@ class MainViewModel(
         val themes = overrideThemes ?: prefs.selectedThemes
         val excludeId = _activePuzzle.value?.puzzle?.id.orEmpty()
 
-        viewModelScope.launch {
-            _isLoadingPuzzle.value = true
-            val next = repository.getNextUnsolvedPuzzle(
-                themes = themes,
-                minRating = minR,
-                maxRating = maxR,
-                excludeId = excludeId
-            )
-            _isLoadingPuzzle.value = false
-            if (next == null) {
-                _noMatchingPuzzles.value = true
-                _activePuzzle.value = null
-            } else {
+        launchPuzzleLoad {
+            repeat(MAX_LOAD_ATTEMPTS) {
+                val next = repository.getNextUnsolvedPuzzle(
+                    themes = themes,
+                    minRating = minR,
+                    maxRating = maxR,
+                    excludeId = excludeId,
+                    skipIds = rejectedPuzzleIds.toSet()
+                )
+                if (next == null) {
+                    showNoMatchingPuzzles()
+                    return@launchPuzzleLoad
+                }
                 _noMatchingPuzzles.value = false
-                startPuzzle(next, alreadyRated = false)
+                // A puzzle missed before can come up again, but it is not rated again.
+                if (startPuzzle(next, alreadyRated = repository.hasBeenRated(next.id))) return@launchPuzzleLoad
+            }
+            // Only unplayable puzzles came up: let the user change the filters rather than spin.
+            showNoMatchingPuzzles()
+        }
+    }
+
+    private fun showNoMatchingPuzzles() {
+        _noMatchingPuzzles.value = true
+        _activePuzzle.value = null
+    }
+
+    /**
+     * Runs [load] as the only puzzle load. Starting another, or opening a puzzle directly,
+     * cancels it, so an older, slower load can never replace the puzzle asked for last.
+     */
+    private fun launchPuzzleLoad(load: suspend () -> Unit) {
+        loadJob?.cancel()
+        _isLoadingPuzzle.value = true
+        // Started only once stored in loadJob, which its own finally block compares against.
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                load()
+            } finally {
+                // A load that replaced this one owns the flag now.
+                if (loadJob === coroutineContext[Job]) {
+                    loadJob = null
+                    _isLoadingPuzzle.value = false
+                }
             }
         }
+        loadJob = job
+        job.start()
     }
 
     fun retryCurrentPuzzle() {
         val current = _activePuzzle.value ?: return
+        loadJob?.cancel()
         startPuzzle(current.puzzle, alreadyRated = current.hasRecordedRating)
     }
 
@@ -423,41 +475,56 @@ class MainViewModel(
         if (state.hasRecordedRating) return
         val puzzleId = state.puzzle.id
         _activePuzzle.update { if (it?.puzzle?.id == puzzleId) it.copy(hasRecordedRating = true) else it }
+        // Enough to rate the miss after a restore, should the process die before it is written.
+        savedState[KEY_MISS_MISTAKES] = mistakes
+        savedState[KEY_MISS_HINT] = usedHint
         savedState[KEY_PUZZLE_RATED] = true
         viewModelScope.launch {
             val (_, delta) = repository.recordPuzzleFailedAttempt(
                 puzzle = state.puzzle,
                 mistakes = mistakes,
                 usedHint = usedHint
-            )
+            ) ?: return@launch
             _activePuzzle.update { curr ->
                 if (curr?.puzzle?.id == puzzleId) curr.copy(lastRatingDelta = delta) else curr
             }
         }
     }
 
-    private fun startPuzzle(puzzle: PuzzleEntity, alreadyRated: Boolean) {
-        puzzleTransitionJob?.cancel()
-        wrongFlashJob?.cancel()
-
+    /**
+     * Puts [puzzle] on the board. Returns false, changing nothing, if it cannot be played; it is
+     * then remembered as rejected and not offered again this session.
+     */
+    private fun startPuzzle(puzzle: PuzzleEntity, alreadyRated: Boolean): Boolean {
         val moves = puzzle.moveList()
-        if (moves.size < 2) {
-            loadNextPuzzle()
-            return
-        }
-
         val initialBoard = try {
             ChessEngine.parseFen(puzzle.fen)
-        } catch (_: Exception) {
-            loadNextPuzzle()
-            return
+        } catch (_: IllegalArgumentException) {
+            null
         }
+        val setupMove = if (initialBoard != null && moves.size >= 2) {
+            ChessEngine.parseUciMove(initialBoard, moves[0])
+        } else {
+            null
+        }
+        val problem = when {
+            moves.size < 2 -> "fewer than two moves"
+            initialBoard == null -> "invalid FEN"
+            setupMove == null -> "illegal opening move ${moves[0]}"
+            ChessEngine.parseUciMove(ChessEngine.applyMove(initialBoard, setupMove), moves[1]) == null ->
+                "illegal first reply ${moves[1]}"
+            else -> null
+        }
+        if (problem != null) {
+            rejectedPuzzleIds += puzzle.id
+            Log.w(TAG, "Skipping puzzle ${puzzle.id}: $problem")
+            return false
+        }
+        checkNotNull(initialBoard)
+        checkNotNull(setupMove)
 
-        val setupMove = ChessEngine.parseUciMove(initialBoard, moves[0])
-        if (setupMove == null) {
-            loadNextPuzzle()
-            return
-        }
+        puzzleTransitionJob?.cancel()
+        wrongFlashJob?.cancel()
 
         val playerColor = puzzle.playerColor()
         val sortedThemes = ThemeFormatter.sortThemesForDisplay(puzzle.themeList())
@@ -495,6 +562,7 @@ class MainViewModel(
                 )
             }
         }
+        return true
     }
 
     fun onSquareTapped(square: Square) {
@@ -616,8 +684,8 @@ class MainViewModel(
 
     /** Opens [puzzleId] on the Play screen, e.g. from the Dashboard. A replay is not rated again. */
     fun playPuzzle(puzzleId: String) {
-        viewModelScope.launch {
-            val puzzle = repository.getPuzzleById(puzzleId) ?: return@launch
+        launchPuzzleLoad {
+            val puzzle = repository.getPuzzleById(puzzleId) ?: return@launchPuzzleLoad
             _noMatchingPuzzles.value = false
             selectDestination(AppDestination.PLAY)
             startPuzzle(puzzle, alreadyRated = true)
@@ -879,7 +947,15 @@ class MainViewModel(
 
         private const val KEY_DESTINATION = "destination"
         private const val KEY_PUZZLE_ID = "puzzle_id"
+        /** True once the puzzle on the board was rated, or missed with the rating not yet written. */
         private const val KEY_PUZZLE_RATED = "puzzle_rated"
+        private const val KEY_MISS_MISTAKES = "miss_mistakes"
+        private const val KEY_MISS_HINT = "miss_hint"
+
+        /** Unplayable puzzles one load skips before it gives up and shows the empty state. */
+        private const val MAX_LOAD_ATTEMPTS = 10
+
+        private const val TAG = "MainViewModel"
 
         val Factory = viewModelFactory {
             initializer {

@@ -6,6 +6,18 @@ package rocks.urzahil.pockettactics.data
  */
 object LichessCsvParser {
 
+    /** The columns [parseLine] reads by position, as the archive's header names them. */
+    private val EXPECTED_COLUMNS = listOf(
+        "PuzzleId", "FEN", "Moves", "Rating", "RatingDeviation", "Popularity", "NbPlays", "Themes", "GameUrl"
+    )
+
+    /** Whether [line] is a header whose columns are where [parseLine] expects them. */
+    fun isExpectedHeader(line: String): Boolean {
+        val cols = splitCsvLine(line.trim().removePrefix("\uFEFF"))
+        return cols.size >= EXPECTED_COLUMNS.size &&
+            EXPECTED_COLUMNS.indices.all { cols[it].trim() == EXPECTED_COLUMNS[it] }
+    }
+
     fun parseLine(line: String, importId: Long = 0L): Pair<PuzzleEntity, List<PuzzleThemeEntity>>? {
         if (line.isBlank() || line.startsWith("PuzzleId,")) return null
 

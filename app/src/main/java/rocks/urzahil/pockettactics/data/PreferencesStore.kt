@@ -80,6 +80,9 @@ class PreferencesStore(private val dataStore: DataStore<Preferences>) {
         val HIDE_THEMES = booleanPreferencesKey("hide_themes_until_solved")
         val MOVE_SOUNDS = booleanPreferencesKey("move_sounds")
         val HAPTICS = booleanPreferencesKey("haptics")
+
+        /** The rating_history row the rating, peak and streak above already include. */
+        val APPLIED_RATING_ID = longPreferencesKey("applied_rating_history_id")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -153,8 +156,20 @@ class PreferencesStore(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { it[Keys.HAPTICS] = enabled }
     }
 
-    suspend fun recordRatedOutcome(newRating: Int, cleanSolve: Boolean) {
+    /** The rating_history row last applied by [recordRatedOutcome]; null before any was recorded. */
+    suspend fun appliedRatingHistoryId(): Long? = dataStore.data.first()[Keys.APPLIED_RATING_ID]
+
+    suspend fun setAppliedRatingHistoryId(historyId: Long) {
+        dataStore.edit { it[Keys.APPLIED_RATING_ID] = historyId }
+    }
+
+    /**
+     * Applies rated attempt [historyId] to the rating, peak and streaks, in one write, so they
+     * never disagree with each other or with which attempt they include.
+     */
+    suspend fun recordRatedOutcome(newRating: Int, cleanSolve: Boolean, historyId: Long) {
         dataStore.edit { prefs ->
+            prefs[Keys.APPLIED_RATING_ID] = historyId
             prefs[Keys.USER_RATING] = newRating
             val prevPeak = prefs[Keys.PEAK_RATING] ?: EloRatingCalculator.INITIAL_RATING
             if (newRating > prevPeak) {

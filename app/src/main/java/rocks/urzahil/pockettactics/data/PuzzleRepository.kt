@@ -64,6 +64,9 @@ class PuzzleRepository(
 
     private val themeCountsMutex = Mutex()
 
+    /** Serialises rating updates; see [applyRatingUpdate]. */
+    private val ratingMutex = Mutex()
+
     /** Rebuilds the per-theme counts if no complete import wrote them for the current catalog. */
     suspend fun ensureThemeCounts() = themeCountsMutex.withLock {
         if (!puzzleDao.themeCountsReady()) ThemeCountsBuilder(puzzleDao).rebuild()
@@ -82,7 +85,8 @@ class PuzzleRepository(
     }
 
     /**
-     * A random unsolved puzzle in the filter, other than [excludeId] unless it is the only match.
+     * A random unsolved puzzle in the filter, other than [excludeId] unless it is the only match,
+     * and never one of [skipIds] (puzzles found unplayable this session).
      * Reads forward from a random rowid to the first match, wrapping round to the start, so a
      * load costs about as many rows as lie between two matches rather than the whole catalog.
      * A puzzle that follows a run of non-matching rows is slightly more likely to come up.
@@ -91,13 +95,15 @@ class PuzzleRepository(
         themes: Set<String>,
         minRating: Int,
         maxRating: Int,
-        excludeId: String
+        excludeId: String,
+        skipIds: Set<String> = emptySet()
     ): PuzzleEntity? {
         val range = puzzleDao.getRowIdRange()
         val lowest = range.lowest ?: return null
         val highest = range.highest ?: return null
         val pivot = random.nextLong(lowest, highest + 1)
         val themeList = themes.toList()
+        val excludeIds = (skipIds + excludeId).toList()
 
         // Walking rowids is quick only when matches are dense; for a narrow rating band or a rare
         // theme it would read most of the catalog, so those start from an index instead.
@@ -112,20 +118,20 @@ class PuzzleRepository(
 
         suspend fun firstMatch(fromRowId: Long, toRowId: Long): PuzzleEntity? = when {
             ratingMatches < sparseMatchCap && themeList.isEmpty() ->
-                puzzleDao.findFirstUnsolvedInSparseRating(fromRowId, toRowId, minRating, maxRating, excludeId)
+                puzzleDao.findFirstUnsolvedInSparseRating(fromRowId, toRowId, minRating, maxRating, excludeIds)
             ratingMatches < sparseMatchCap ->
                 puzzleDao.findFirstUnsolvedInSparseRatingByThemes(
-                    fromRowId, toRowId, themeList, minRating, maxRating, excludeId
+                    fromRowId, toRowId, themeList, minRating, maxRating, excludeIds
                 )
             themeList.isEmpty() ->
-                puzzleDao.findFirstUnsolvedPuzzle(fromRowId, toRowId, minRating, maxRating, excludeId)
+                puzzleDao.findFirstUnsolvedPuzzle(fromRowId, toRowId, minRating, maxRating, excludeIds)
             themeRows < sparseMatchCap ->
                 puzzleDao.findFirstUnsolvedWithRareThemes(
-                    fromRowId, toRowId, themeList, minRating, maxRating, excludeId
+                    fromRowId, toRowId, themeList, minRating, maxRating, excludeIds
                 )
             else ->
                 puzzleDao.findFirstUnsolvedPuzzleByThemes(
-                    fromRowId, toRowId, themeList, minRating, maxRating, excludeId
+                    fromRowId, toRowId, themeList, minRating, maxRating, excludeIds
                 )
         }
 
@@ -133,7 +139,7 @@ class PuzzleRepository(
         if (pivot > lowest) firstMatch(lowest, pivot - 1)?.let { return it }
 
         // Nothing else matches; the excluded puzzle may still be the one left.
-        if (excludeId.isEmpty()) return null
+        if (excludeId.isEmpty() || excludeId in skipIds) return null
         return puzzleDao.getPuzzleById(excludeId)?.takeIf { puzzle ->
             !puzzle.isSolved &&
                 puzzle.rating in minRating..maxRating &&
@@ -142,7 +148,8 @@ class PuzzleRepository(
     }
 
     /**
-     * Records a solved puzzle, updates Elo rating & streak, and returns the rating delta.
+     * Records a solved puzzle and, unless it was rated before, rates the solve. Returns the new
+     * rating and its change, or null when the solve was not rated.
      */
     suspend fun recordPuzzleSolved(
         puzzle: PuzzleEntity,
@@ -166,13 +173,15 @@ class PuzzleRepository(
     }
 
     /**
-     * Records a failed/revealed puzzle attempt into the user's Elo rating history without marking it solved.
+     * Rates a missed puzzle (a mistake, a hint or the solution revealed) without marking it
+     * solved. Returns the new rating and its change, or null if the puzzle was rated before:
+     * a missed puzzle can come up again, but it is never rated again.
      */
     suspend fun recordPuzzleFailedAttempt(
         puzzle: PuzzleEntity,
         mistakes: Int,
         usedHint: Boolean
-    ): Pair<Int, Int> {
+    ): Pair<Int, Int>? {
         return applyRatingUpdate(
             puzzle = puzzle,
             nowEpochMs = System.currentTimeMillis(),
@@ -180,6 +189,30 @@ class PuzzleRepository(
             mistakes = mistakes,
             usedHint = usedHint
         )
+    }
+
+    /** Whether [puzzleId] was rated before, solved or missed; it is then not rated again. */
+    suspend fun hasBeenRated(puzzleId: String): Boolean = progressDao.hasRatingFor(puzzleId)
+
+    /**
+     * Brings the rating, peak and streaks up to date with the rating history, which is the record
+     * of what was rated. Each rating writes the history first; if the app died before the rating
+     * itself was saved, this applies the attempt it missed.
+     */
+    suspend fun reconcileRating() = ratingMutex.withLock { reconcileRatingLocked() }
+
+    private suspend fun reconcileRatingLocked() {
+        val latest = progressDao.latestRatingHistory() ?: return
+        val applied = preferencesStore.appliedRatingHistoryId()
+        when {
+            // Saved by a version that wrote both at once; take them as matching.
+            applied == null -> preferencesStore.setAppliedRatingHistoryId(latest.id)
+            applied < latest.id -> preferencesStore.recordRatedOutcome(
+                newRating = latest.ratingAfter,
+                cleanSolve = latest.solvedCleanly,
+                historyId = latest.id
+            )
+        }
     }
 
     /**
@@ -201,20 +234,27 @@ class PuzzleRepository(
 
     suspend fun getPuzzleById(puzzleId: String): PuzzleEntity? = puzzleDao.getPuzzleById(puzzleId)
 
+    /** Rates one attempt at [puzzle], unless it was rated before. */
     private suspend fun applyRatingUpdate(
         puzzle: PuzzleEntity,
         nowEpochMs: Long,
         cleanSolve: Boolean,
         mistakes: Int,
         usedHint: Boolean
-    ): Pair<Int, Int> {
+    ): Pair<Int, Int>? = ratingMutex.withLock {
+        // Two attempts rated at once would both start from the same rating, and one change
+        // would be lost; the lock also keeps the history and the stored rating in step.
+        reconcileRatingLocked()
+        if (progressDao.hasRatingFor(puzzle.id)) return@withLock null
         val currentRating = preferencesStore.getCurrentRating()
         val (newRating, delta) = EloRatingCalculator.computeNewRating(
             userRating = currentRating,
             puzzleRating = puzzle.rating,
             solvedCleanly = cleanSolve
         )
-        progressDao.insertRatingHistory(
+        // The history is written first: it is what counts as rated, and reconcileRating
+        // applies it to the stored rating if the app dies before the next line.
+        val historyId = progressDao.insertRatingHistory(
             RatingHistoryEntity(
                 puzzleId = puzzle.id,
                 timestampEpochMs = nowEpochMs,
@@ -228,8 +268,8 @@ class PuzzleRepository(
                 primaryTheme = puzzle.primaryThemeKey()
             )
         )
-        preferencesStore.recordRatedOutcome(newRating = newRating, cleanSolve = cleanSolve)
-        return newRating to delta
+        preferencesStore.recordRatedOutcome(newRating = newRating, cleanSolve = cleanSolve, historyId = historyId)
+        newRating to delta
     }
 
     suspend fun setBoardStyle(style: BoardStyle) = preferencesStore.setBoardStyle(style)

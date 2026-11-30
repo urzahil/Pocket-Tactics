@@ -76,6 +76,13 @@ interface PuzzleDao {
     )
     suspend fun unsolvedRatingThemesAfter(afterRowId: Long, limit: Int): List<RatingThemesRow>
 
+    /** Solved puzzles' theme rows, for correcting a theme count rebuild (see ThemeCountsBuilder). */
+    @Query("SELECT rowid AS rowId, rating, themes FROM puzzles WHERE isSolved = 1")
+    suspend fun solvedRatingThemes(): List<RatingThemesRow>
+
+    @Query("SELECT COUNT(*) FROM puzzles WHERE isSolved = 1")
+    suspend fun countSolved(): Int
+
     @Query("DELETE FROM theme_rating_counts")
     suspend fun clearThemeCounts()
 
@@ -91,6 +98,22 @@ interface PuzzleDao {
         clearThemeCounts()
         insertThemeCounts(counts)
         insertCatalogMeta(CatalogMetaEntity(KEY_THEME_COUNTS_FOR, builtFor))
+    }
+
+    /**
+     * As [replaceThemeCounts], but only while exactly [solvedCount] puzzles are solved; returns
+     * whether it swapped. Puzzles are only ever marked solved, so an equal count means none was
+     * solved since the caller read it.
+     */
+    @Transaction
+    suspend fun replaceThemeCountsIfSolvedCount(
+        counts: List<ThemeRatingCountEntity>,
+        builtFor: Long,
+        solvedCount: Int
+    ): Boolean {
+        if (countSolved() != solvedCount) return false
+        replaceThemeCounts(counts, builtFor)
+        return true
     }
 
     @Query(
@@ -135,7 +158,7 @@ interface PuzzleDao {
         WHERE rowid BETWEEN :fromRowId AND :toRowId
           AND +isSolved = 0
           AND +rating BETWEEN :minRating AND :maxRating
-          AND id != :excludeId
+          AND id NOT IN (:excludeIds)
         ORDER BY rowid
         LIMIT 1
         """
@@ -145,7 +168,7 @@ interface PuzzleDao {
         toRowId: Long,
         minRating: Int,
         maxRating: Int,
-        excludeId: String
+        excludeIds: List<String>
     ): PuzzleEntity?
 
     /** As [findFirstUnsolvedPuzzle], limited to puzzles with at least one of [themes]. */
@@ -155,7 +178,7 @@ interface PuzzleDao {
         WHERE p.rowid BETWEEN :fromRowId AND :toRowId
           AND +p.isSolved = 0
           AND +p.rating BETWEEN :minRating AND :maxRating
-          AND p.id != :excludeId
+          AND p.id NOT IN (:excludeIds)
           AND EXISTS (
             SELECT 1 FROM puzzle_themes pt
             WHERE pt.puzzleId = p.id AND pt.theme IN (:themes)
@@ -170,7 +193,7 @@ interface PuzzleDao {
         themes: List<String>,
         minRating: Int,
         maxRating: Int,
-        excludeId: String
+        excludeIds: List<String>
     ): PuzzleEntity?
 
     /**
@@ -208,7 +231,7 @@ interface PuzzleDao {
         WHERE isSolved = 0
           AND rating BETWEEN :minRating AND :maxRating
           AND rowid BETWEEN :fromRowId AND :toRowId
-          AND id != :excludeId
+          AND id NOT IN (:excludeIds)
         ORDER BY rowid
         LIMIT 1
         """
@@ -218,7 +241,7 @@ interface PuzzleDao {
         toRowId: Long,
         minRating: Int,
         maxRating: Int,
-        excludeId: String
+        excludeIds: List<String>
     ): PuzzleEntity?
 
     /** As [findFirstUnsolvedInSparseRating], limited to puzzles with at least one of [themes]. */
@@ -228,7 +251,7 @@ interface PuzzleDao {
         WHERE p.isSolved = 0
           AND p.rating BETWEEN :minRating AND :maxRating
           AND p.rowid BETWEEN :fromRowId AND :toRowId
-          AND p.id != :excludeId
+          AND p.id NOT IN (:excludeIds)
           AND EXISTS (
             SELECT 1 FROM puzzle_themes pt
             WHERE pt.puzzleId = p.id AND pt.theme IN (:themes)
@@ -243,7 +266,7 @@ interface PuzzleDao {
         themes: List<String>,
         minRating: Int,
         maxRating: Int,
-        excludeId: String
+        excludeIds: List<String>
     ): PuzzleEntity?
 
     /**
@@ -257,7 +280,7 @@ interface PuzzleDao {
           AND p.isSolved = 0
           AND p.rating BETWEEN :minRating AND :maxRating
           AND p.rowid BETWEEN :fromRowId AND :toRowId
-          AND p.id != :excludeId
+          AND p.id NOT IN (:excludeIds)
         ORDER BY p.rowid
         LIMIT 1
         """
@@ -268,7 +291,7 @@ interface PuzzleDao {
         themes: List<String>,
         minRating: Int,
         maxRating: Int,
-        excludeId: String
+        excludeIds: List<String>
     ): PuzzleEntity?
 
     @Query("SELECT * FROM puzzles WHERE id = :puzzleId")

@@ -27,9 +27,9 @@ class PreferencesStoreTest {
     @Test
     fun `rated outcomes update rating, peak and streaks`() = runTest {
         val store = testPreferencesStore(backgroundScope, tmp.root)
-        store.recordRatedOutcome(newRating = 1520, cleanSolve = true)
-        store.recordRatedOutcome(newRating = 1540, cleanSolve = true)
-        store.recordRatedOutcome(newRating = 1525, cleanSolve = false)
+        store.recordRatedOutcome(newRating = 1520, cleanSolve = true, historyId = 1)
+        store.recordRatedOutcome(newRating = 1540, cleanSolve = true, historyId = 2)
+        store.recordRatedOutcome(newRating = 1525, cleanSolve = false, historyId = 3)
 
         val prefs = store.preferencesFlow.first()
         assertEquals(1525, prefs.userRating)

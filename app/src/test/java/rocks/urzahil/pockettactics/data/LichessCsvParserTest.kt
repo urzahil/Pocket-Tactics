@@ -1,7 +1,9 @@
 package rocks.urzahil.pockettactics.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import rocks.urzahil.pockettactics.chess.PieceColor
 import rocks.urzahil.pockettactics.testing.SamplePuzzles
@@ -60,5 +62,15 @@ class LichessCsvParserTest {
     fun `primary theme prefers tactical motifs over phase tags`() {
         val (puzzle, _) = SamplePuzzles.parse(SamplePuzzles.FORK_ROW)
         assertEquals("fork", puzzle.primaryThemeKey())
+    }
+
+    @Test
+    fun `recognises the archive header only with the columns in the expected places`() {
+        assertTrue(LichessCsvParser.isExpectedHeader(SamplePuzzles.HEADER))
+        assertTrue("byte order mark", LichessCsvParser.isExpectedHeader("\uFEFF" + SamplePuzzles.HEADER))
+        assertTrue("extra trailing columns", LichessCsvParser.isExpectedHeader(SamplePuzzles.HEADER + ",Extra"))
+        assertFalse(LichessCsvParser.isExpectedHeader(SamplePuzzles.HEADER.replace("Rating,RatingDeviation", "RatingDeviation,Rating")))
+        assertFalse(LichessCsvParser.isExpectedHeader("PuzzleId,FEN,Moves,Rating"))
+        assertFalse(LichessCsvParser.isExpectedHeader(SamplePuzzles.MATE_ROW))
     }
 }
