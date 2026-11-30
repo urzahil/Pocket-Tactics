@@ -43,6 +43,7 @@ class FilterCatalogScreenTest {
                     ratingBounds = RatingBounds(350, 3350),
                     themeCounts = listOf(ThemeCount("fork", 12), ThemeCount("pin", 4)),
                     matchingUnsolvedCount = count,
+                    themeCountsLoading = false,
                     onDraftChanged = { min, max, themes -> drafts += Draft(min, max, themes) },
                     onUpdateFilters = { min, max, themes, play, _ -> if (play) applied += Draft(min, max, themes) }
                 )
@@ -72,6 +73,7 @@ class FilterCatalogScreenTest {
                     ratingBounds = RatingBounds(350, 3350),
                     themeCounts = emptyList(),
                     matchingUnsolvedCount = 5,
+                    themeCountsLoading = false,
                     onDraftChanged = { _, _, _ -> },
                     onUpdateFilters = { min, max, themes, _, _ -> saved += Draft(min, max, themes) }
                 )
@@ -109,6 +111,7 @@ class FilterCatalogScreenTest {
                     ratingBounds = RatingBounds(350, 3350),
                     themeCounts = listOf(ThemeCount("fork", 3)),
                     matchingUnsolvedCount = 0,
+                    themeCountsLoading = false,
                     onDraftChanged = { _, _, _ -> },
                     onUpdateFilters = { min, max, themes, _, _ -> saved += Draft(min, max, themes) }
                 )
@@ -131,6 +134,7 @@ class FilterCatalogScreenTest {
                     ratingBounds = RatingBounds(350, 3350),
                     themeCounts = emptyList(),
                     matchingUnsolvedCount = 5,
+                    themeCountsLoading = false,
                     onDraftChanged = { min, max, themes -> drafts += Draft(min, max, themes) },
                     onUpdateFilters = { min, max, themes, _, match -> saved += Draft(min, max, themes) to match }
                 )

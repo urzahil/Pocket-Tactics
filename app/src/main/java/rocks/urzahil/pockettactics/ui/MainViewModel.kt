@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -150,6 +151,14 @@ class MainViewModel(
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    /**
+     * True while a download is queued, waiting for a network or running, straight from the
+     * worker: the first value is the real state, not a default that reads "not running".
+     */
+    private val downloadRunning: Flow<Boolean> = downloadController.progress
+        .map { it.isRunning }
+        .distinctUntilChanged()
+
     /** Follows this query live, but only re-reads it every [IMPORT_REFRESH_MS] during an import. */
     private fun <T> Flow<T>.polledWhileImporting(): Flow<T> {
         val source = this
@@ -179,6 +188,7 @@ class MainViewModel(
 
     /** Whether the catalog holds puzzles; null until known, so the onboarding is not flashed. */
     val hasCatalog: StateFlow<Boolean?> = repository.hasCatalogFlow
+        .polledWhileImporting()
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     // Reads the small precomputed table, which imports leave alone until they finish.
@@ -188,9 +198,12 @@ class MainViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    /** True while the per-theme counts are being rebuilt, e.g. once after an update. */
-    val themeCountsLoading: StateFlow<Boolean> = combine(repository.themeCountsReadyFlow, isImporting) { ready, importing ->
-        !ready && !importing
+    /**
+     * True while the per-theme counts are being rebuilt, e.g. once after an update. Not during a
+     * download: the import rewrites them when it completes.
+     */
+    val themeCountsLoading: StateFlow<Boolean> = combine(repository.themeCountsReadyFlow, downloadRunning) { ready, running ->
+        !ready && !running
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val matchingUnsolvedCount: StateFlow<Int> = preferences
@@ -266,17 +279,19 @@ class MainViewModel(
         viewModelScope.launch {
             restoreSavedPuzzle()
             // Not the stats: counting the whole catalog takes seconds on a cold start.
-            repository.hasUnsolvedFlow.collect { hasUnsolved ->
+            repository.hasUnsolvedFlow.polledWhileImporting().collect { hasUnsolved ->
                 if (hasUnsolved && _activePuzzle.value == null && !_isLoadingPuzzle.value) {
                     loadNextPuzzle()
                 }
             }
         }
-        // Brings the per-theme counts up to date whenever no import is about to rewrite them.
+        // Brings the per-theme counts up to date while no download is running. The rebuild scans
+        // the whole catalog, so a download that starts meanwhile cancels it (collectLatest)
+        // rather than competing with it for the disk; the import then writes the counts itself.
         viewModelScope.launch {
-            combine(repository.themeCountsReadyFlow, isImporting) { ready, importing -> !ready && !importing }
+            combine(repository.themeCountsReadyFlow, downloadRunning) { ready, running -> !ready && !running }
                 .distinctUntilChanged()
-                .collect { stale -> if (stale) repository.ensureThemeCounts() }
+                .collectLatest { stale -> if (stale) repository.ensureThemeCounts() }
         }
     }
 

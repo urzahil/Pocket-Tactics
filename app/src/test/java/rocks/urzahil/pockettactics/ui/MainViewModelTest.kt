@@ -38,6 +38,7 @@ import rocks.urzahil.pockettactics.data.PuzzleRepository
 import rocks.urzahil.pockettactics.data.RatingBounds
 import rocks.urzahil.pockettactics.data.RatingFilter
 import rocks.urzahil.pockettactics.data.SolvedLedger
+import rocks.urzahil.pockettactics.data.ThemeCount
 import rocks.urzahil.pockettactics.download.DownloadController
 import rocks.urzahil.pockettactics.testing.SamplePuzzles
 import rocks.urzahil.pockettactics.testing.inMemoryDatabase
@@ -383,6 +384,28 @@ class MainViewModelTest {
             val counts = vm.themeCounts.value.associate { it.theme to it.unsolvedCount }
             assertEquals(1, counts["fork"])
             assertEquals(1, counts["crushing"])
+        }
+
+    @Test
+    fun `theme counts are not rebuilt while a download runs, which would slow the import`() =
+        runTest(dispatcher) {
+            // Still downloading the archive: the import has not begun, but it is about to.
+            downloads.progress.value = DownloadProgress(isRunning = true)
+            val (vm, _) = newViewModel(SamplePuzzles.MATE_ROW, SamplePuzzles.FORK_ROW)
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.themeCounts.collect {} }
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.themeCountsLoading.collect {} }
+            advanceUntilIdle()
+
+            assertFalse(db.puzzleDao().themeCountsReady())
+            assertFalse("nothing to wait for on Topics during a download", vm.themeCountsLoading.value)
+            assertEquals(emptyList<ThemeCount>(), vm.themeCounts.value)
+
+            // The download stopped part-way: now the counts are rebuilt.
+            downloads.progress.value = DownloadProgress()
+            advanceUntilIdle()
+
+            assertTrue(db.puzzleDao().themeCountsReady())
+            assertEquals(1, vm.themeCounts.value.single { it.theme == "fork" }.unsolvedCount)
         }
 
     @Test

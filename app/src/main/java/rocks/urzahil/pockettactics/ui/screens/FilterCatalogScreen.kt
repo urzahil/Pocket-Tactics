@@ -91,7 +91,7 @@ fun FilterCatalogScreen(
     themeCounts: List<ThemeCount>,
     matchingUnsolvedCount: Int,
     /** The per-theme counts are being rebuilt (once after an update, or after a stopped download). */
-    themeCountsLoading: Boolean = false,
+    themeCountsLoading: Boolean,
     onDraftChanged: (minRating: Int, maxRating: Int, themes: Set<String>) -> Unit,
     onUpdateFilters: (minRating: Int, maxRating: Int, themes: Set<String>, jumpToPlay: Boolean, matchMyRating: Boolean) -> Unit,
     modifier: Modifier = Modifier
