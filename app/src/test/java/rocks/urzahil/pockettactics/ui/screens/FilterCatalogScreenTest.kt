@@ -142,6 +142,6 @@ class FilterCatalogScreenTest {
 
         assertEquals(Draft(1000, 2000, emptySet()) to true, saved.last())
         assertEquals("the count follows the window around 1730", Draft(1500, 1950, emptySet()), drafts.last())
-        compose.onNodeWithText("My level · 1500 – 1950").assertIsDisplayed()
+        compose.onNodeWithText("1500 – 1950").assertIsDisplayed()
     }
 }
