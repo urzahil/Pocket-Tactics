@@ -5,6 +5,8 @@ plugins {
   alias(libs.plugins.androidx.room)
 }
 
+val debugKeystore: File = rootProject.file("debug.keystore")
+
 android {
   namespace = "rocks.urzahil.pockettactics"
   // The current AndroidX libraries require compiling against API 37; targetSdk stays separate.
@@ -14,8 +16,8 @@ android {
     applicationId = "rocks.urzahil.pockettactics"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.2.0"
+    versionCode = 2
+    versionName = "1.3.1"
   }
 
   signingConfigs {
@@ -27,11 +29,15 @@ android {
       keyAlias = System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "upload"
       keyPassword = System.getenv("KEY_PASSWORD")
     }
-    create("debugConfig") {
-      storeFile = file("${rootDir}/debug.keystore")
-      storePassword = "android"
-      keyAlias = "androiddebugkey"
-      keyPassword = "android"
+    // A shared debug.keystore (gitignored) keeps debug builds installable over each other across
+    // machines. Without it, AGP's own per-machine debug key is used, so a fresh clone still builds.
+    if (debugKeystore.exists()) {
+      create("debugConfig") {
+        storeFile = debugKeystore
+        storePassword = "android"
+        keyAlias = "androiddebugkey"
+        keyPassword = "android"
+      }
     }
   }
 
@@ -44,7 +50,7 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      signingConfig = signingConfigs.getByName("debugConfig")
+      signingConfigs.findByName("debugConfig")?.let { signingConfig = it }
     }
   }
   compileOptions {
@@ -85,7 +91,9 @@ room { schemaDirectory("$projectDir/schemas") }
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
   implementation(libs.androidx.activity.compose)
-  implementation(libs.androidx.compose.material.icons.extended)
+  // The few icons beyond the core set are copied into ui/icons rather than pulling in the
+  // extended set, whose thousands of icons slow down debug builds and test packaging.
+  implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.ui)
   implementation(libs.androidx.compose.ui.graphics)

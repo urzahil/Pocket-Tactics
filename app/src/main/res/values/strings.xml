@@ -1,4 +1,4 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">Pocket Tactics</string>
 
     <!-- Navigation -->
@@ -26,6 +26,15 @@
     <string name="no_matching_puzzles_title">No Unsolved Puzzles Match</string>
     <string name="no_matching_puzzles_body">You have solved every puzzle in this rating and theme filter. Widen your filter or refresh your puzzle database.</string>
     <string name="action_reset_filters">Reset Filters</string>
+    <string name="status_exploring">Exploring freely: these moves are not rated</string>
+    <string name="action_back_to_solution">Back to solution</string>
+    <string name="action_open_puzzle_on_lichess">Puzzle on Lichess</string>
+    <string name="action_open_game_on_lichess">Source game</string>
+    <string name="ply_position">Ply %1$d/%2$d</string>
+    <string name="rating_delta_elo" tools:ignore="PluralsCandidate">%1$+d Elo</string>
+    <string name="themes_card_title">THEMES</string>
+    <string name="themes_hidden_until_solved">Hidden until solved: tap to show</string>
+    <string name="onboarding_offline_badge">100% OFFLINE AFTER DOWNLOAD</string>
 
     <!-- Refresh Banner -->
     <string name="refresh_due_title">Puzzle database is over 30 days old</string>
@@ -40,6 +49,20 @@
     <string name="all_themes">All Themes</string>
     <string name="clear_themes">Clear</string>
     <string name="apply_and_play">Play Filtered</string>
+    <string name="rating_preset_all">All</string>
+    <string name="rating_range_all">All ratings</string>
+    <string name="rating_preset_my_level">My level ±%1$d</string>
+    <string name="rating_preset_my_level_range">%1$d – %2$d</string>
+    <string name="themes_none_in_range">No themes available in this rating range</string>
+    <string name="themes_counting">Counting puzzles per theme… (once, after an update or an interrupted download)</string>
+    <plurals name="topics_matching_count">
+        <item quantity="one">%1$,d unsolved puzzle matches</item>
+        <item quantity="other">%1$,d unsolved puzzles match</item>
+    </plurals>
+    <plurals name="themes_selected_count">
+        <item quantity="one">%1$d selected</item>
+        <item quantity="other">%1$d selected</item>
+    </plurals>
 
     <!-- Dashboard / Stats Screen -->
     <string name="dashboard_title">Your Progress</string>
@@ -48,7 +71,6 @@
     <string name="rating_chart_empty_title">No Rating History Yet</string>
     <string name="rating_chart_empty_body">Solve your first puzzle to start tracking your Elo rating curve and theme accuracy.</string>
     <string name="current_rating_label">Tactical Rating</string>
-    <string name="peak_rating_label">Peak</string>
     <string name="accuracy_label">Accuracy</string>
     <string name="best_streak_label">Best Streak</string>
     <string name="highest_solved_label">Hardest Solved</string>
@@ -56,6 +78,16 @@
     <string name="total_attempts_label">Rated Attempts</string>
     <string name="theme_performance_title">Theme Accuracy</string>
     <string name="recent_activity_title">Recent Puzzles</string>
+    <string name="peak_rating_value">Peak %1$d</string>
+    <string name="recent_puzzle_title">%1$s · Puzzle %2$d</string>
+    <plurals name="rating_chart_puzzle_count">
+        <item quantity="one">%1$,d puzzle</item>
+        <item quantity="other">%1$,d puzzles</item>
+    </plurals>
+    <plurals name="current_streak">
+        <item quantity="one">%1$d streak</item>
+        <item quantity="other">%1$d streak</item>
+    </plurals>
 
     <!-- Library / Sync Screen -->
     <string name="library_title">Offline Library</string>
@@ -73,11 +105,44 @@
     <string name="board_style_slate">Slate Stone</string>
     <string name="last_updated_never">Not downloaded yet</string>
     <string name="source_attribution">Source: database.lichess.org/lichess_db_puzzle.csv.zst (CC0)</string>
+    <string name="library_synced">Synced %1$s · Offline ready</string>
+    <plurals name="library_refresh_due">
+        <item quantity="one">Updated %1$s (%2$d day ago · refresh due)</item>
+        <item quantity="other">Updated %1$s (%2$d days ago · refresh due)</item>
+    </plurals>
+    <string name="library_source_title">Lichess Open Puzzle Database</string>
+    <string name="library_source_body">Downloads and decompresses the full Lichess puzzle archive directly into your local Room database. Solved puzzles and rating history are permanently preserved across monthly refreshes.</string>
+    <string name="play_options_title">Play Options</string>
+    <string name="setting_hide_themes">Hide themes until solved</string>
+    <string name="setting_hide_themes_body">Theme tags like “Fork” give the idea away. Keep them hidden while you solve.</string>
+    <string name="setting_move_sounds">Move sounds</string>
+    <string name="setting_haptics">Vibrate on moves</string>
 
     <!-- Accessibility -->
     <string name="cd_chess_hero">Illustrated walnut chessboard with carved knight and king</string>
     <string name="cd_step_back">Previous move</string>
     <string name="cd_step_forward">Next move</string>
+    <string name="cd_dismiss">Dismiss</string>
+    <string name="cd_replay_puzzle">Play this puzzle again</string>
+    <string name="cd_dismiss_promotion">Cancel promotion</string>
+    <string name="cd_square_empty">empty</string>
+    <string name="cd_square_selected">selected</string>
+    <string name="cd_square_legal_target">can move here</string>
+    <string name="cd_square_capture_target">can capture here</string>
+    <string name="cd_square_last_move">last move</string>
+    <string name="cd_square_activate">Select square</string>
+    <string name="piece_white_king">white king</string>
+    <string name="piece_white_queen">white queen</string>
+    <string name="piece_white_rook">white rook</string>
+    <string name="piece_white_bishop">white bishop</string>
+    <string name="piece_white_knight">white knight</string>
+    <string name="piece_white_pawn">white pawn</string>
+    <string name="piece_black_king">black king</string>
+    <string name="piece_black_queen">black queen</string>
+    <string name="piece_black_rook">black rook</string>
+    <string name="piece_black_bishop">black bishop</string>
+    <string name="piece_black_knight">black knight</string>
+    <string name="piece_black_pawn">black pawn</string>
     <string name="download_channel_name">Puzzle downloads</string>
     <string name="download_notification_title">Downloading puzzles</string>
     <string name="download_notification_connecting">Connecting…</string>

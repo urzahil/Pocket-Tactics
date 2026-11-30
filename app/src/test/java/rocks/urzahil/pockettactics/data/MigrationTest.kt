@@ -11,8 +11,10 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
+import org.junit.Assert.assertTrue
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import rocks.urzahil.pockettactics.testing.inMemoryProgressDatabase
 import java.io.File
 
 /**
@@ -26,10 +28,12 @@ class MigrationTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val dbName = "migration-test.db"
     private var room: AppDatabase? = null
+    private val progress = inMemoryProgressDatabase()
 
     @After
     fun tearDown() {
         room?.close()
+        progress.close()
         context.deleteDatabase(dbName)
     }
 
@@ -63,25 +67,48 @@ class MigrationTest {
                     "'endgame', '', '', 1)"
             )
             it.execSQL("INSERT INTO puzzle_themes (puzzleId, theme) VALUES ('0000D', 'endgame')")
+            if (version >= 5) return@use // the progress lives in its own database from here on
             it.execSQL(
                 "INSERT INTO solved_puzzles (puzzleId, solvedAtEpochMs, mistakes, usedHint, rating) " +
                     "VALUES ('0000D', 7, 0, 0, 1501)"
             )
+            if (version >= 2) {
+                it.execSQL(
+                    "INSERT INTO rating_history (id, puzzleId, timestampEpochMs, ratingBefore, ratingAfter, " +
+                        "ratingDelta, puzzleRating, solvedCleanly, usedHint, mistakes, primaryTheme) " +
+                        "VALUES (41, '0000D', 7, 1500, 1508, 8, 1501, 1, 0, 0, 'endgame')"
+                )
+            }
         }
     }
 
     private fun openMigrated(): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(*AppDatabase.ALL_MIGRATIONS)
+            .addMigrations(*AppDatabase.allMigrations { progress.progressDao() })
             .allowMainThreadQueries()
             .build()
             .also { room = it }
 
-    private fun assertDataKept(db: AppDatabase) = runBlocking {
+    private fun assertDataKept(db: AppDatabase, historyRows: Int = 1) = runBlocking {
         val dao = db.puzzleDao()
         assertEquals(1, dao.countPuzzles())
         assertEquals(1, dao.observeSolvedCount().first())
-        assertEquals(1, dao.observeTotalSolvedHistoryCount().first())
+
+        // The user's progress moved to its own database, and left the catalog.
+        val progressDao = progress.progressDao()
+        assertEquals(listOf("0000D"), progressDao.allSolvedIds())
+        val history = progressDao.observeRecentHistory(10).first()
+        assertEquals(historyRows, history.size)
+        if (historyRows > 0) {
+            assertEquals(41L, history.single().id)
+            assertEquals(1508, history.single().ratingAfter)
+            assertTrue(history.single().solvedCleanly)
+        }
+        db.openHelper.readableDatabase.query("SELECT name FROM sqlite_master WHERE type = 'table'").use { c ->
+            val names = buildList { while (c.moveToNext()) add(c.getString(0)) }
+            assertFalse("solved_puzzles" in names)
+            assertFalse("rating_history" in names)
+        }
 
         // Rows from before the migration belong to no import, so the next complete download
         // replaces them instead of keeping them forever.
@@ -98,9 +125,7 @@ class MigrationTest {
     @Test
     fun `migrates version 1 to the current version`() {
         createVersion(1)
-        val db = openMigrated()
-        assertDataKept(db)
-        assertEquals(0, runBlocking { db.puzzleDao().observeRatingHistory().first() }.size)
+        assertDataKept(openMigrated(), historyRows = 0)
     }
 
     @Test
@@ -119,6 +144,39 @@ class MigrationTest {
             assertFalse("index_puzzles_popularity" in names)
             assertFalse("index_puzzle_themes_puzzleId" in names)
         }
+    }
+
+    @Test
+    fun `migrates version 4 to the current version and moves the progress out`() {
+        createVersion(4)
+        assertDataKept(openMigrated())
+    }
+
+    @Test
+    fun `migrates version 5 to the current version with theme counts still to build`() = runBlocking {
+        createVersion(5)
+        val db = openMigrated()
+        val dao = db.puzzleDao()
+
+        assertEquals(1, dao.countPuzzles())
+        assertFalse(dao.themeCountsReady())
+        ThemeCountsBuilder(dao).rebuild()
+        assertTrue(dao.themeCountsReady())
+        // The sample row is marked solved, so it counts towards no theme.
+        assertEquals(emptyList<ThemeCount>(), dao.observeThemeCounts(0, 4000).first())
+    }
+
+    @Test
+    fun `progress already moved by an interrupted migration is not duplicated`() {
+        createVersion(4)
+        // As if a first attempt had copied the rows and then failed before dropping the tables.
+        runBlocking {
+            progress.progressDao().insertSolvedRecord(SolvedPuzzleEntity("0000D", 7L, 0, false, 1501))
+            progress.progressDao().insertRatingHistory(
+                RatingHistoryEntity(41L, "0000D", 7L, 1500, 1508, 8, 1501, true, false, 0, "endgame")
+            )
+        }
+        assertDataKept(openMigrated())
     }
 
     @Test

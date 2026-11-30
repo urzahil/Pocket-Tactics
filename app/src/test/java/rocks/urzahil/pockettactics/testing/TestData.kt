@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import rocks.urzahil.pockettactics.data.AppDatabase
 import rocks.urzahil.pockettactics.data.LichessCsvParser
 import rocks.urzahil.pockettactics.data.PreferencesStore
+import rocks.urzahil.pockettactics.data.ProgressDatabase
 import rocks.urzahil.pockettactics.data.PuzzleEntity
 import rocks.urzahil.pockettactics.data.PuzzleThemeEntity
 import java.io.File
@@ -46,7 +47,16 @@ object SamplePuzzles {
 
 fun inMemoryDatabase(queryContext: CoroutineContext? = null): AppDatabase {
     val context = ApplicationProvider.getApplicationContext<Context>()
-    val builder = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries()
+    val builder = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+        .allowMainThreadQueries()
+        .addCallback(AppDatabase.openCallback)
+    if (queryContext != null) builder.setQueryCoroutineContext(queryContext)
+    return builder.build()
+}
+
+fun inMemoryProgressDatabase(queryContext: CoroutineContext? = null): ProgressDatabase {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val builder = Room.inMemoryDatabaseBuilder(context, ProgressDatabase::class.java).allowMainThreadQueries()
     if (queryContext != null) builder.setQueryCoroutineContext(queryContext)
     return builder.build()
 }

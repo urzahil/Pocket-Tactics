@@ -24,19 +24,21 @@ data class PuzzleEntity(
     val fen: String,
     val moves: String,
     val rating: Int,
-    val ratingDeviation: Int,
-    val popularity: Int,
-    val nbPlays: Int,
     val themes: String,
     val gameUrl: String,
-    val openingTags: String,
     val isSolved: Boolean = false,
     /**
      * Which download wrote this row. A refresh upserts rows under a new id and only deletes rows
      * with an older id once the whole archive has been imported, so a failed or stopped refresh
      * never shrinks the catalog.
      */
-    @ColumnInfo(defaultValue = "0") val importId: Long = 0L
+    @ColumnInfo(defaultValue = "0") val importId: Long = 0L,
+    // Columns from the Lichess CSV that nothing reads. Imports leave them at 0 and "", which
+    // SQLite stores in no payload bytes; dropping them would rewrite the multi-gigabyte table.
+    val ratingDeviation: Int = 0,
+    val popularity: Int = 0,
+    val nbPlays: Int = 0,
+    val openingTags: String = ""
 ) {
     fun moveList(): List<String> = moves.trim().split(' ').filter { it.isNotEmpty() }
 
@@ -70,8 +72,31 @@ data class PuzzleThemeEntity(
 )
 
 /**
+ * How many unsolved puzzles have [theme] at exactly [rating]. Summing a rating range of this small
+ * table (a few hundred thousand rows) gives the Topics screen's per-theme counts in milliseconds,
+ * where joining every puzzle's themes took minutes on a phone. An import writes it; a trigger
+ * (see [AppDatabase]) takes each puzzle out as it is solved.
+ */
+@Entity(tableName = "theme_rating_counts", primaryKeys = ["theme", "rating"])
+data class ThemeRatingCountEntity(
+    val theme: String,
+    val rating: Int,
+    val unsolved: Int
+)
+
+/** Small key/value facts about the catalog, such as which import the theme counts belong to. */
+@Entity(tableName = "catalog_meta")
+data class CatalogMetaEntity(
+    @PrimaryKey val key: String,
+    val value: Long
+)
+
+/** One puzzle's rating and themes, read in rowid pages to rebuild [ThemeRatingCountEntity]. */
+data class RatingThemesRow(val rowId: Long, val rating: Int, val themes: String)
+
+/**
  * Separate persistent solved ledger so refreshing the Lichess puzzle catalog
- * never re-exposes previously solved puzzles.
+ * never re-exposes previously solved puzzles. Lives in [ProgressDatabase].
  */
 @Entity(tableName = "solved_puzzles")
 data class SolvedPuzzleEntity(
@@ -84,6 +109,7 @@ data class SolvedPuzzleEntity(
 
 /**
  * Chronological record of user's tactical rating changes after each completed/attempted puzzle.
+ * Lives in [ProgressDatabase].
  */
 @Entity(
     tableName = "rating_history",
@@ -105,6 +131,22 @@ data class RatingHistoryEntity(
     val mistakes: Int,
     val primaryTheme: String
 )
+
+/** Totals over the whole rating history, computed in SQL. */
+data class HistorySummary(
+    val attempts: Int = 0,
+    val cleanSolves: Int = 0,
+    /** Highest-rated puzzle solved cleanly, or null before the first clean solve. */
+    val hardestSolved: Int? = null,
+    /** Average rating of the puzzles solved cleanly, or null before the first clean solve. */
+    val avgSolvedRating: Int? = null
+) {
+    val accuracyPercent: Int
+        get() = if (attempts > 0) ((cleanSolves * 100.0) / attempts).roundToInt() else 0
+}
+
+/** The user's rating before and after one rated attempt. */
+data class RatingStep(val ratingBefore: Int, val ratingAfter: Int)
 
 data class DatabaseStats(
     val totalCount: Int = 0,

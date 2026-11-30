@@ -8,6 +8,16 @@ object RatingFilter {
 
     /** Slider bounds used until the catalog holds puzzles. */
     val FALLBACK_BOUNDS = RatingBounds(400, 3000)
+
+    /** How far from the user's rating "My level" serves puzzles, either way. */
+    const val MATCH_WINDOW = 200
+
+    /** Lower limit of "My level" for [userRating], rounded down to [STEP]. */
+    fun matchMin(userRating: Int): Int =
+        (Math.floorDiv(userRating - MATCH_WINDOW, STEP) * STEP).coerceAtLeast(NO_MIN)
+
+    /** Upper limit of "My level" for [userRating], rounded up to [STEP]. */
+    fun matchMax(userRating: Int): Int = Math.floorDiv(userRating + MATCH_WINDOW + STEP - 1, STEP) * STEP
 }
 
 /**

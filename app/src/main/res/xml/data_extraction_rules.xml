@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 12+. Cloud backups have a 25 MB quota that the puzzle database far exceeds, so it is
-     left out there (see backup_rules.xml). Device-to-device transfers have no such quota and
-     keep everything, including the solved history. -->
+<!-- Android 12+. Cloud backups have a 25 MB quota that the puzzle catalog far exceeds, so it is
+     left out there (see backup_rules.xml); user_progress.db and the preferences are backed up.
+     Device-to-device transfers have no such quota and keep everything. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="database" path="pocket_tactics.db" />

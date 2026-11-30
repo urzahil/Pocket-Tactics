@@ -7,20 +7,25 @@ An offline chess tactics trainer for Android. Pocket Tactics downloads the open 
 - **Fully offline play.** The whole Lichess puzzle archive (`lichess_db_puzzle.csv.zst`) is downloaded in its compressed form, then decompressed and imported into a local Room database. No uncompressed copy is ever written to disk, and the compressed file is deleted once imported.
 - **Background download.** The download and import run as a foreground service with a progress notification, so they continue when you leave the app.
 - **Resumable download.** A dropped connection is retried and picks up from the bytes already saved, and so does a download you stopped from the app or the notification. Stopping during the import keeps everything imported so far.
+- **Storage check.** The imported catalog takes about 11 times the archive's size (about 3.4 GB for the 310 MB archive of November 2026), so the app checks for that much free space before downloading and again before importing, and stops with a clear message if storage runs out anyway.
 - **Safe refresh.** Refreshing never empties the catalog first. Puzzles are updated in place, and puzzles Lichess has dropped are removed only once the whole new archive has arrived, so a failed or stopped refresh leaves your library as it was.
 - **Interactive board**
-  - Tap-to-move and drag-and-drop, with legal-move highlights and a promotion picker.
+  - Tap-to-move and drag-and-drop, with legal-move highlights and a promotion picker on the promotion file.
+  - Moves slide across the board, with optional move and capture sounds and haptics.
   - The opponent's setup move is played automatically, and the board is oriented to the side you play.
   - Two-stage **hints** (first the piece, then the target square), **Solution** reveal, **Retry** and **Skip**.
   - Step back and forward through the moves played, or tap any move in the history strip to jump to it.
   - Any move that delivers checkmate is accepted, even when it differs from the stored solution.
-- **Filters.** Pick a rating range and combine any of the Lichess tactical themes (fork, pin, back-rank mate, mate in 2, …). Each theme shows how many unsolved puzzles match, and the total updates live as you drag the rating slider.
+  - Once a puzzle is over, the board is free: try sidelines for either side from any move, then go back to the solution. Links open the puzzle and its source game on Lichess.
+  - Optionally, the puzzle's themes stay hidden until it is solved, so they do not give the idea away.
+  - Playable with TalkBack and Switch Access: every square reads out its piece and can be activated.
+- **Filters.** Pick a rating range, or **My level** (±200 around your rating, following it as it changes), and combine any of the Lichess tactical themes (fork, pin, back-rank mate, mate in 2, …). Each theme shows how many unsolved puzzles match, and the total updates live as you drag the rating slider.
   - The slider spans the lowest to the highest puzzle rating in your library, rounded out to steps of 50 (350–3350 for the current Lichess archive), and follows it after every download or refresh.
   - A handle at either end means "no limit" on that side, so **All**, **<1200** and **2200+** keep including the easiest and hardest puzzles whatever a refresh brings. A range you narrowed yourself is kept.
 - **Rating and stats**
-  - An Elo-style puzzle rating (starts at 1500, K = 32). A puzzle counts as a win only if you solve it with no mistakes and no hint. A mistake, a hint, revealing the solution or leaving the puzzle unfinished counts as a loss.
-  - A rating-over-time chart, peak rating, current and best streak, accuracy per theme, and a list of recent puzzles.
-- **Solved puzzles stay solved.** Solves are kept in a separate ledger, so refreshing the catalog never brings back puzzles you've already solved.
+  - An Elo-style puzzle rating (starts at 1500, K = 32). A puzzle counts as a win only if you solve it with no mistakes and no hint. As on Lichess, the first mistake or hint (or revealing the solution) rates it as a loss right away, so closing the app cannot dodge it.
+  - A rating-over-time chart, peak rating, current and best streak, accuracy per theme, and a list of recent puzzles; tap one to play it again (unrated).
+- **Solved puzzles stay solved.** Solves and rating history live in their own small database (`user_progress.db`), apart from the catalog. Refreshing the catalog never brings back puzzles you've already solved, and the progress database is included in Android's cloud backup (the multi-gigabyte catalog is not, and is downloaded again after a restore).
 - **Monthly refresh reminder.** Once the local catalog is more than 30 days old, the app suggests a refresh.
 - **Board palettes:** Walnut Wood, Tournament Green and Slate Stone.
 - Adaptive layout: a bottom navigation bar on phones and a navigation rail on wide screens.
@@ -28,7 +33,7 @@ An offline chess tactics trainer for Android. Pocket Tactics downloads the open 
 ## Tech stack
 
 - Kotlin and Jetpack Compose with Material 3
-- Room for the puzzle catalog, solved ledger and rating history, and DataStore for preferences
+- Room for the puzzle catalog (`pocket_tactics.db`) and, separately, the solved ledger and rating history (`user_progress.db`); DataStore for preferences
 - OkHttp and [zstd-jni](https://github.com/luben/zstd-jni) for downloading and decompressing the archive
 - A self-contained chess rules engine in pure Kotlin: FEN parsing, legal move generation including castling, en passant, promotion and pins, check and mate detection, UCI parsing and SAN output
 - WorkManager for the background download
@@ -43,12 +48,13 @@ app/
     ├── PocketTacticsApplication.kt  # Owns the shared repository
     ├── MainActivity.kt          # Scaffold, navigation bar / rail
     ├── chess/                   # ChessEngine (rules) and ChessModels (board, moves, pieces)
-    ├── data/                    # Room entities and DAO, Lichess downloader and CSV parser,
-    │                            # repository, preferences, Elo calculator, theme names
+    ├── data/                    # Room databases (catalog, progress) and DAOs, Lichess downloader
+    │                            # and CSV parser, repository, preferences, Elo, theme names
     ├── download/                # WorkManager worker and the controller the UI observes
     └── ui/
         ├── MainViewModel.kt     # Puzzle state machine, filters, download control
-        ├── components/          # ChessBoardView
+        ├── components/          # ChessBoardView, move sounds
+        ├── icons/               # The few Material icons beyond the core set
         ├── screens/             # Play, Topics (filters), Stats (dashboard), Library (download)
         └── theme/               # Colors, typography, board palettes
 ```
@@ -67,7 +73,7 @@ The build uses Gradle 9.9.3, Android Gradle Plugin 9.5.3, Kotlin 2.4.21 and KSP 
 ./gradlew assembleDebug
 ```
 
-The debug build is signed with `debug.keystore` in the project root. That file is gitignored, so if you don't have it, create one:
+The debug build is signed with `debug.keystore` in the project root when it is there, so debug builds from different machines can be installed over each other. That file is gitignored; without it the build uses the Android Gradle plugin's own debug key. To create one:
 
 ```bash
 keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
@@ -131,7 +137,7 @@ The Play API can't create an app, so the first release of `rocks.urzahil.pockett
 ./gradlew testDebugUnitTest
 ```
 
-The unit tests cover the chess rules and SAN output, the CSV parser, the Elo calculator, the DAO queries, the database migrations, the downloader (against a local MockWebServer, including truncated and failed downloads), the preferences store, the mapping of the background work state, the ViewModel's puzzle flow (solving, mistakes, hints, skipping, revealing) and the Topics screen.
+The unit tests cover the chess rules and SAN output, the CSV parser, the Elo calculator, the DAO queries, the database migrations, the downloader (against a local MockWebServer, including truncated and failed downloads), the preferences store, the mapping of the background work state, the ViewModel's puzzle flow (solving, mistakes, hints, skipping, revealing, exploring, restoring after process death), the board's accessibility and promotion picker, and the Topics screen.
 
 ## License
 

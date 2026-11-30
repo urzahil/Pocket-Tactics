@@ -19,6 +19,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import rocks.urzahil.pockettactics.testing.FakePuzzleDao
+import rocks.urzahil.pockettactics.testing.FakeSolvedLedger
 import rocks.urzahil.pockettactics.testing.SamplePuzzles
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -30,6 +31,8 @@ class LichessDownloaderTest {
 
     private val server = MockWebServer()
     private val dao = FakePuzzleDao()
+    private val ledger = FakeSolvedLedger()
+    private var catalogBytes = 0L
     private var now = 1_000L
     private var freeBytes = Long.MAX_VALUE
     private var logCompactions = 0
@@ -55,15 +58,30 @@ class LichessDownloaderTest {
 
     private val archiveDir get() = tmp.root.resolve("archive")
 
+    /** Stands in for SQLiteFullException, which plain JVM tests cannot construct. */
+    private class StorageFull : RuntimeException("database or disk is full")
+
     private fun downloader() = LichessDownloader(
         puzzleDao = dao,
+        solvedLedger = ledger,
         archiveDir = archiveDir,
         archiveUrl = server.url("/lichess_db_puzzle.csv.zst").toString(),
         clock = { now++ },
         retryDelayMs = { 0L },
         freeSpace = { freeBytes },
-        compactLog = { logCompactions++ }
+        compactLog = { logCompactions++ },
+        catalogBytes = { catalogBytes },
+        isStorageFull = { it is StorageFull }
     )
+
+    private fun solve(id: String) = runBlocking {
+        ledger.solved += id
+        dao.markPuzzleFlagSolved(id)
+    }
+
+    /** Free storage a first import of the current [archive] needs, archive included. */
+    private val firstImportBytes
+        get() = archive.size * (1 + LichessDownloader.CATALOG_BYTES_PER_ARCHIVE_BYTE) + LichessDownloader.SPACE_MARGIN_BYTES
 
     private fun zstd(text: String): ByteArray = ByteArrayOutputStream().also { out ->
         ZstdOutputStream(out).use { it.write(text.toByteArray()) }
@@ -129,13 +147,17 @@ class LichessDownloaderTest {
         assertEquals("PocketTactics-Android/1.0", server.takeRequest().getHeader("User-Agent"))
         assertTrue("the archive is deleted after the import", archiveDir.listFiles().isNullOrEmpty())
         assertEquals("the write-ahead log is compacted once", 1, logCompactions)
+        runBlocking { assertTrue("the theme counts are current", dao.themeCountsReady()) }
+        val forkCounts = dao.themeCounts.filter { it.theme == "fork" }
+        assertEquals(listOf(ThemeRatingCountEntity("fork", 1320, 1)), forkCounts)
+        assertEquals(1, dao.themeCounts.single { it.theme == "short" && it.rating == 1501 }.unsolved)
     }
 
     @Test
     fun `a complete refresh removes puzzles dropped from the archive but keeps solved ones solved`() {
         publish(SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW)
         download()
-        runBlocking { dao.markPuzzleSolved("0000D", 1L, 0, false, 1501) }
+        solve("0000D")
 
         publish(SamplePuzzles.ENDGAME_ROW, SamplePuzzles.FORK_ROW)
         assertEquals(2, download(isRefresh = true))
@@ -222,6 +244,82 @@ class LichessDownloaderTest {
 
         assertTrue(error.message!!.contains("storage"))
         assertTrue(dao.puzzles.isEmpty())
+    }
+
+    @Test
+    fun `free storage must cover the catalog the import builds, not just the archive`() {
+        publish(*allRows)
+        freeBytes = firstImportBytes - 1
+
+        assertTrue(assertDownloadFails(isRefresh = false).message!!.contains("storage"))
+        assertEquals("nothing was downloaded", 1, server.requestCount)
+    }
+
+    @Test
+    fun `a refresh needs room only for the part of the catalog it adds`() {
+        publish(*allRows)
+        freeBytes = firstImportBytes - 1
+        // The existing catalog is as big as the new one will be; rows are rewritten in place.
+        catalogBytes = archive.size * LichessDownloader.CATALOG_BYTES_PER_ARCHIVE_BYTE
+
+        assertEquals(3, download(isRefresh = true))
+    }
+
+    @Test
+    fun `a finished archive kept from an earlier run is not imported without room for it`() {
+        publish(*allRows)
+        dao.failNextInsert = IllegalStateException("interrupted")
+        try {
+            download()
+            fail("expected the import to fail")
+        } catch (_: IllegalStateException) {
+        }
+        assertFalse("the finished archive is kept for the next start", archiveDir.listFiles().isNullOrEmpty())
+        val requestsBefore = server.requestCount
+        runBlocking { assertFalse("a stopped import leaves the theme counts stale", dao.themeCountsReady()) }
+
+        freeBytes = LichessDownloader.SPACE_MARGIN_BYTES - 1
+        val error = assertDownloadFails(isRefresh = false)
+
+        assertTrue(error.message!!.contains("storage"))
+        assertEquals("the kept archive was reused", requestsBefore, server.requestCount)
+        assertTrue(dao.puzzles.isEmpty())
+    }
+
+    @Test
+    fun `storage running out during the import deletes the archive and says so`() {
+        publish(*allRows)
+        dao.failNextInsert = StorageFull()
+
+        val error = assertDownloadFails(isRefresh = false)
+
+        assertTrue(error.message!!, error.message!!.startsWith("Storage ran out while importing puzzles."))
+        assertTrue(error.cause is StorageFull)
+        assertTrue("the archive's space is freed", archiveDir.listFiles().isNullOrEmpty())
+        assertEquals("the safety-net flag sync did not run", 0, logCompactions)
+    }
+
+    @Test
+    fun `an import into an empty catalog skips removing old themes, a refresh does not`() {
+        publish(*allRows)
+        download()
+        assertEquals(0, dao.themeReplacements)
+
+        download(isRefresh = true)
+        assertEquals(1, dao.themeReplacements)
+    }
+
+    @Test
+    fun `puzzles in the solved ledger are imported as solved`() {
+        // As after restoring a backup: the progress is there, the catalog is not.
+        ledger.solved += "0008Q"
+        publish(*allRows)
+
+        download()
+
+        assertTrue(dao.puzzles.getValue("0008Q").isSolved)
+        assertFalse(dao.puzzles.getValue("00008").isSolved)
+        assertTrue("solved puzzles count towards no theme", dao.themeCounts.none { it.theme == "fork" })
     }
 
     @Test

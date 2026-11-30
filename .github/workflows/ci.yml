@@ -48,7 +48,7 @@ jobs:
           path: ~/.m2/repository/org/robolectric
           key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
 
-      # debug.keystore is gitignored, but the debug signing config points at it.
+      # debug.keystore is gitignored; the debug build uses it when present, so CI signs with a fixed key.
       - name: Create throwaway debug keystore
         run: |
           keytool -genkeypair -keystore debug.keystore \

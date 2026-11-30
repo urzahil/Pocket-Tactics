@@ -3,6 +3,7 @@ package rocks.urzahil.pockettactics.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -26,8 +27,21 @@ data class UserPreferences(
     val currentStreak: Int = 0,
     val bestStreak: Int = 0,
     val userRating: Int = EloRatingCalculator.INITIAL_RATING,
-    val peakRating: Int = EloRatingCalculator.INITIAL_RATING
+    val peakRating: Int = EloRatingCalculator.INITIAL_RATING,
+    /** Serve puzzles within [RatingFilter.MATCH_WINDOW] of [userRating], following it as it changes. */
+    val matchMyRating: Boolean = false,
+    /** Keep the puzzle's themes hidden until it is finished, so they do not give the motif away. */
+    val hideThemesUntilSolved: Boolean = false,
+    val moveSounds: Boolean = true,
+    val haptics: Boolean = true
 ) {
+    /** The lower rating limit puzzles are served with: [minRating], or the user's level. */
+    val effectiveMinRating: Int
+        get() = if (matchMyRating) RatingFilter.matchMin(userRating) else minRating
+
+    val effectiveMaxRating: Int
+        get() = if (matchMyRating) RatingFilter.matchMax(userRating) else maxRating
+
     fun isRefreshDue(nowEpochMs: Long = System.currentTimeMillis()): Boolean {
         if (lastDownloadedAtEpochMs <= 0L) return false
         return (nowEpochMs - lastDownloadedAtEpochMs) >= REFRESH_INTERVAL_MS
@@ -62,6 +76,10 @@ class PreferencesStore(private val dataStore: DataStore<Preferences>) {
         val BEST_STREAK = intPreferencesKey("best_streak")
         val USER_RATING = intPreferencesKey("user_rating")
         val PEAK_RATING = intPreferencesKey("peak_rating")
+        val MATCH_MY_RATING = booleanPreferencesKey("rating_filter_match_mine")
+        val HIDE_THEMES = booleanPreferencesKey("hide_themes_until_solved")
+        val MOVE_SOUNDS = booleanPreferencesKey("move_sounds")
+        val HAPTICS = booleanPreferencesKey("haptics")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -80,7 +98,11 @@ class PreferencesStore(private val dataStore: DataStore<Preferences>) {
             currentStreak = prefs[Keys.CURRENT_STREAK] ?: 0,
             bestStreak = prefs[Keys.BEST_STREAK] ?: 0,
             userRating = rating,
-            peakRating = maxOf(rating, peak)
+            peakRating = maxOf(rating, peak),
+            matchMyRating = prefs[Keys.MATCH_MY_RATING] ?: false,
+            hideThemesUntilSolved = prefs[Keys.HIDE_THEMES] ?: false,
+            moveSounds = prefs[Keys.MOVE_SOUNDS] ?: true,
+            haptics = prefs[Keys.HAPTICS] ?: true
         )
     }
 
@@ -103,10 +125,12 @@ class PreferencesStore(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { it[Keys.BOARD_STYLE] = style.storageKey }
     }
 
-    suspend fun setFilters(minRating: Int, maxRating: Int, themes: Set<String>) {
+    /** [matchMyRating] overrides the limits while set; they are kept for when it is turned off. */
+    suspend fun setFilters(minRating: Int, maxRating: Int, themes: Set<String>, matchMyRating: Boolean = false) {
         dataStore.edit { prefs ->
             prefs[Keys.MIN_RATING] = minRating
             prefs[Keys.MAX_RATING] = maxRating
+            prefs[Keys.MATCH_MY_RATING] = matchMyRating
             prefs.remove(Keys.LEGACY_MIN_RATING)
             prefs.remove(Keys.LEGACY_MAX_RATING)
             if (themes.isEmpty()) {
@@ -115,6 +139,18 @@ class PreferencesStore(private val dataStore: DataStore<Preferences>) {
                 prefs[Keys.SELECTED_THEMES] = themes
             }
         }
+    }
+
+    suspend fun setHideThemesUntilSolved(enabled: Boolean) {
+        dataStore.edit { it[Keys.HIDE_THEMES] = enabled }
+    }
+
+    suspend fun setMoveSounds(enabled: Boolean) {
+        dataStore.edit { it[Keys.MOVE_SOUNDS] = enabled }
+    }
+
+    suspend fun setHaptics(enabled: Boolean) {
+        dataStore.edit { it[Keys.HAPTICS] = enabled }
     }
 
     suspend fun recordRatedOutcome(newRating: Int, cleanSolve: Boolean) {

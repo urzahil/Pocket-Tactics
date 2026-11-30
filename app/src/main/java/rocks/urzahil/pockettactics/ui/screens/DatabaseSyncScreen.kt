@@ -18,18 +18,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -39,9 +39,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import rocks.urzahil.pockettactics.R
@@ -49,12 +52,13 @@ import rocks.urzahil.pockettactics.data.BoardStyle
 import rocks.urzahil.pockettactics.data.DatabaseStats
 import rocks.urzahil.pockettactics.data.DownloadProgress
 import rocks.urzahil.pockettactics.data.UserPreferences
+import rocks.urzahil.pockettactics.ui.icons.CloudDownload
+import rocks.urzahil.pockettactics.ui.icons.Schedule
 import rocks.urzahil.pockettactics.ui.theme.JetBrainsMonoFontFamily
 import rocks.urzahil.pockettactics.ui.theme.SuccessGreen
 import rocks.urzahil.pockettactics.ui.theme.WarningAmber
-import java.text.SimpleDateFormat
+import java.text.DateFormat
 import java.util.Date
-import java.util.Locale
 
 @Composable
 fun DatabaseSyncScreen(
@@ -65,15 +69,19 @@ fun DatabaseSyncScreen(
     onStartDownload: (replaceExisting: Boolean) -> Unit,
     onStopDownload: () -> Unit,
     onSelectBoardStyle: (BoardStyle) -> Unit,
+    onSetHideThemesUntilSolved: (Boolean) -> Unit,
+    onSetMoveSounds: (Boolean) -> Unit,
+    onSetHaptics: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isRefreshDue = preferences.isRefreshDue()
     val daysOld = preferences.daysSinceLastDownload()
-    val formattedDate = remember(preferences.lastDownloadedAtEpochMs) {
+    val locale = LocalConfiguration.current.locales[0]
+    val formattedDate = remember(preferences.lastDownloadedAtEpochMs, locale) {
         if (preferences.lastDownloadedAtEpochMs <= 0L) {
             null
         } else {
-            SimpleDateFormat("dd/MM/yyyy", Locale.UK)
+            DateFormat.getDateInstance(DateFormat.MEDIUM, locale)
                 .format(Date(preferences.lastDownloadedAtEpochMs))
         }
     }
@@ -134,12 +142,12 @@ fun DatabaseSyncScreen(
                         isRefreshDue -> Triple(
                             WarningAmber,
                             Icons.Default.Schedule,
-                            "Updated $formattedDate ($daysOld days ago · refresh due)"
+                            pluralStringResource(R.plurals.library_refresh_due, daysOld, formattedDate, daysOld)
                         )
                         else -> Triple(
                             Color(0xFF8BE2AA),
                             Icons.Default.CheckCircle,
-                            "Synced $formattedDate · Offline ready"
+                            stringResource(R.string.library_synced, formattedDate)
                         )
                     }
                     Row(
@@ -202,11 +210,11 @@ fun DatabaseSyncScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Lichess Open Puzzle Database",
+                    text = stringResource(R.string.library_source_title),
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
-                    text = "Downloads and decompresses the full Lichess puzzle archive directly into your local Room database. Solved puzzles and rating history are permanently preserved across monthly refreshes.",
+                    text = stringResource(R.string.library_source_body),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -304,7 +312,81 @@ fun DatabaseSyncScreen(
             }
         }
 
+        // Play options
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 640.dp)
+                .testTag("play_options_card"),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier.padding(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.play_options_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
+                )
+                SettingSwitchRow(
+                    title = stringResource(R.string.setting_hide_themes),
+                    subtitle = stringResource(R.string.setting_hide_themes_body),
+                    checked = preferences.hideThemesUntilSolved,
+                    onCheckedChange = onSetHideThemesUntilSolved,
+                    tag = "setting_hide_themes"
+                )
+                SettingSwitchRow(
+                    title = stringResource(R.string.setting_move_sounds),
+                    subtitle = null,
+                    checked = preferences.moveSounds,
+                    onCheckedChange = onSetMoveSounds,
+                    tag = "setting_move_sounds"
+                )
+                SettingSwitchRow(
+                    title = stringResource(R.string.setting_haptics),
+                    subtitle = null,
+                    checked = preferences.haptics,
+                    onCheckedChange = onSetHaptics,
+                    tag = "setting_haptics"
+                )
+            }
+        }
+
         Spacer(Modifier.height(12.dp))
+    }
+}
+
+/** A setting with a switch; the whole row toggles it, and reads as one switch to TalkBack. */
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    subtitle: String?,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    tag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(horizontal = 18.dp, vertical = 10.dp)
+            .testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.bodyLarge)
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 

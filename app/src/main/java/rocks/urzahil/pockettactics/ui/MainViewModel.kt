@@ -1,6 +1,8 @@
 package rocks.urzahil.pockettactics.ui
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
@@ -15,9 +17,11 @@ import rocks.urzahil.pockettactics.chess.Square
 import rocks.urzahil.pockettactics.data.BoardStyle
 import rocks.urzahil.pockettactics.data.DatabaseStats
 import rocks.urzahil.pockettactics.data.DownloadProgress
+import rocks.urzahil.pockettactics.data.HistorySummary
 import rocks.urzahil.pockettactics.data.PuzzleEntity
 import rocks.urzahil.pockettactics.data.PuzzleRepository
 import rocks.urzahil.pockettactics.data.RatingBounds
+import rocks.urzahil.pockettactics.data.RatingCurve
 import rocks.urzahil.pockettactics.data.RatingFilter
 import rocks.urzahil.pockettactics.data.RatingHistoryEntity
 import rocks.urzahil.pockettactics.data.ThemeCount
@@ -35,10 +39,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
@@ -60,6 +64,13 @@ enum class PuzzlePlayStatus {
     SOLUTION_REVEALED
 }
 
+/** The positions and moves of one line of play, e.g. the puzzle's solution as it was played. */
+data class PlayedLine(
+    val boards: List<BoardState>,
+    val sans: List<String>,
+    val moves: List<ChessMove>
+)
+
 data class ActivePuzzleState(
     val puzzle: PuzzleEntity,
     val playerColor: PieceColor,
@@ -80,7 +91,9 @@ data class ActivePuzzleState(
     val usedHint: Boolean = false,
     val hasRecordedRating: Boolean = false,
     val lastRatingDelta: Int? = null,
-    val formattedThemes: List<String> = emptyList()
+    val formattedThemes: List<String> = emptyList(),
+    /** The solution line as it stood when the puzzle finished; exploring afterwards branches off it. */
+    val mainLine: PlayedLine? = null
 ) {
     val displayedBoard: BoardState
         get() = boardHistory[viewPlyIndex.coerceIn(0, boardHistory.lastIndex)]
@@ -91,11 +104,23 @@ data class ActivePuzzleState(
     val isViewingLatest: Boolean
         get() = viewPlyIndex == boardHistory.lastIndex
 
+    /** Whether the board takes moves: while solving, at the latest position; once finished, anywhere. */
     val isInteractive: Boolean
-        get() = isViewingLatest && (status == PuzzlePlayStatus.PLAYER_TURN || status == PuzzlePlayStatus.WRONG_MOVE || status == PuzzlePlayStatus.GOOD_MOVE)
+        get() = isFinished ||
+            isViewingLatest && (status == PuzzlePlayStatus.PLAYER_TURN || status == PuzzlePlayStatus.WRONG_MOVE || status == PuzzlePlayStatus.GOOD_MOVE)
 
     val isFinished: Boolean
         get() = status == PuzzlePlayStatus.SOLVED || status == PuzzlePlayStatus.SOLUTION_REVEALED
+
+    /** Which side's pieces can be moved: the player's while solving, either side when exploring. */
+    val movableColor: PieceColor
+        get() = if (isFinished) displayedBoard.activeColor else playerColor
+
+    /** True once moves were tried on the finished puzzle, away from its solution line. */
+    val isExploring: Boolean
+        get() = isFinished && mainLine != null && moveHistoryMoves != mainLine.moves
+
+    fun withMainLine(): ActivePuzzleState = copy(mainLine = PlayedLine(boardHistory, moveHistorySan, moveHistoryMoves))
 }
 
 /** The rating range and themes being edited on the Topics screen, before they are played. */
@@ -104,10 +129,16 @@ data class FilterSelection(val minRating: Int, val maxRating: Int, val themes: S
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class MainViewModel(
     private val repository: PuzzleRepository,
-    private val downloadController: DownloadController
+    private val downloadController: DownloadController,
+    /** Survives the process being killed in the background, unlike the rest of this state. */
+    private val savedState: SavedStateHandle
 ) : ViewModel() {
 
-    private val _selectedDestination = MutableStateFlow(AppDestination.PLAY)
+    private val _selectedDestination = MutableStateFlow(
+        savedState.get<String>(KEY_DESTINATION)
+            ?.let { name -> AppDestination.entries.firstOrNull { it.name == name } }
+            ?: AppDestination.PLAY
+    )
     val selectedDestination: StateFlow<AppDestination> = _selectedDestination.asStateFlow()
 
     /**
@@ -119,6 +150,14 @@ class MainViewModel(
         .map { it.isRunning && it.isImporting }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    /**
+     * True while a download is queued, waiting for a network or running, straight from the
+     * worker: the first value is the real state, not a default that reads "not running".
+     */
+    private val downloadRunning: Flow<Boolean> = downloadController.progress
+        .map { it.isRunning }
+        .distinctUntilChanged()
 
     /** Follows this query live, but only re-reads it every [IMPORT_REFRESH_MS] during an import. */
     private fun <T> Flow<T>.polledWhileImporting(): Flow<T> {
@@ -137,12 +176,6 @@ class MainViewModel(
         }
     }
 
-    /** Follows this query live, but keeps its last value during an import. */
-    private fun <T> Flow<T>.frozenWhileImporting(): Flow<T> {
-        val source = this
-        return isImporting.flatMapLatest { importing -> if (importing) emptyFlow() else source }
-    }
-
     val stats: StateFlow<DatabaseStats> = repository.statsFlow
         .polledWhileImporting()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DatabaseStats())
@@ -153,19 +186,32 @@ class MainViewModel(
     val preferences: StateFlow<UserPreferences> = repository.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserPreferences())
 
+    /** Whether the catalog holds puzzles; null until known, so the onboarding is not flashed. */
+    val hasCatalog: StateFlow<Boolean?> = repository.hasCatalogFlow
+        .polledWhileImporting()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    // Reads the small precomputed table, which imports leave alone until they finish.
     val themeCounts: StateFlow<List<ThemeCount>> = preferences
         .flatMapLatest { prefs ->
-            // A join over every theme of every puzzle: too slow to re-read even every few seconds.
-            repository.observeThemeCounts(prefs.minRating, prefs.maxRating).frozenWhileImporting()
+            repository.observeThemeCounts(prefs.effectiveMinRating, prefs.effectiveMaxRating)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /**
+     * True while the per-theme counts are being rebuilt, e.g. once after an update. Not during a
+     * download: the import rewrites them when it completes.
+     */
+    val themeCountsLoading: StateFlow<Boolean> = combine(repository.themeCountsReadyFlow, downloadRunning) { ready, running ->
+        !ready && !running
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val matchingUnsolvedCount: StateFlow<Int> = preferences
         .flatMapLatest { prefs ->
             repository.observeMatchingUnsolvedCount(
                 themes = prefs.selectedThemes,
-                minRating = prefs.minRating,
-                maxRating = prefs.maxRating
+                minRating = prefs.effectiveMinRating,
+                maxRating = prefs.effectiveMaxRating
             ).polledWhileImporting()
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
@@ -190,8 +236,16 @@ class MainViewModel(
         .polledWhileImporting()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), RatingFilter.FALLBACK_BOUNDS)
 
-    val ratingHistory: StateFlow<List<RatingHistoryEntity>> = repository.ratingHistoryFlow
+    // The Dashboard's queries. MainActivity collects them only while the Dashboard is shown, and
+    // WhileSubscribed stops them soon after, so solving on the Play screen does not re-run them.
+    val historySummary: StateFlow<HistorySummary> = repository.historySummaryFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HistorySummary())
+
+    val recentHistory: StateFlow<List<RatingHistoryEntity>> = repository.recentHistoryFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val ratingCurve: StateFlow<RatingCurve> = repository.ratingCurveFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), RatingCurve.EMPTY)
 
     val themePerformance: StateFlow<List<ThemePerformanceStats>> = repository.themePerformanceFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -223,16 +277,36 @@ class MainViewModel(
 
     init {
         viewModelScope.launch {
-            stats.collect { dbStats ->
-                if (dbStats.unsolvedCount > 0 && _activePuzzle.value == null && !_isLoadingPuzzle.value) {
+            restoreSavedPuzzle()
+            // Not the stats: counting the whole catalog takes seconds on a cold start.
+            repository.hasUnsolvedFlow.polledWhileImporting().collect { hasUnsolved ->
+                if (hasUnsolved && _activePuzzle.value == null && !_isLoadingPuzzle.value) {
                     loadNextPuzzle()
                 }
             }
+        }
+        // Brings the per-theme counts up to date while no download is running. The rebuild scans
+        // the whole catalog, so a download that starts meanwhile cancels it (collectLatest)
+        // rather than competing with it for the disk; the import then writes the counts itself.
+        viewModelScope.launch {
+            combine(repository.themeCountsReadyFlow, downloadRunning) { ready, running -> !ready && !running }
+                .distinctUntilChanged()
+                .collectLatest { stale -> if (stale) repository.ensureThemeCounts() }
         }
     }
 
     fun selectDestination(destination: AppDestination) {
         _selectedDestination.value = destination
+        savedState[KEY_DESTINATION] = destination.name
+    }
+
+    /** After the process was killed: starts the puzzle that was on the board over again. */
+    private suspend fun restoreSavedPuzzle() {
+        val puzzleId = savedState.get<String>(KEY_PUZZLE_ID) ?: return
+        val puzzle = repository.getPuzzleById(puzzleId)
+        // A solved puzzle was finished; the next one loads as usual.
+        if (puzzle == null || puzzle.isSolved || _activePuzzle.value != null) return
+        startPuzzle(puzzle, alreadyRated = savedState.get<Boolean>(KEY_PUZZLE_RATED) == true)
     }
 
     fun dismissRefreshBanner() {
@@ -243,19 +317,41 @@ class MainViewModel(
         viewModelScope.launch { repository.setBoardStyle(style) }
     }
 
+    /**
+     * With [matchMyRating], puzzles follow the user's rating instead of [minRating]..[maxRating],
+     * which are kept for when it is turned off again.
+     */
     fun applyFilters(
         minRating: Int,
         maxRating: Int,
         themes: Set<String>,
-        jumpToPlay: Boolean = false
+        jumpToPlay: Boolean = false,
+        matchMyRating: Boolean = false
     ) {
         viewModelScope.launch {
-            repository.setFilters(minRating, maxRating, themes)
+            repository.setFilters(minRating, maxRating, themes, matchMyRating)
             if (jumpToPlay) {
-                _selectedDestination.value = AppDestination.PLAY
-                loadNextPuzzle(overrideMin = minRating, overrideMax = maxRating, overrideThemes = themes)
+                selectDestination(AppDestination.PLAY)
+                val rating = repository.preferencesFlow.first().userRating
+                loadNextPuzzle(
+                    overrideMin = if (matchMyRating) RatingFilter.matchMin(rating) else minRating,
+                    overrideMax = if (matchMyRating) RatingFilter.matchMax(rating) else maxRating,
+                    overrideThemes = themes
+                )
             }
         }
+    }
+
+    fun setHideThemesUntilSolved(enabled: Boolean) {
+        viewModelScope.launch { repository.setHideThemesUntilSolved(enabled) }
+    }
+
+    fun setMoveSounds(enabled: Boolean) {
+        viewModelScope.launch { repository.setMoveSounds(enabled) }
+    }
+
+    fun setHaptics(enabled: Boolean) {
+        viewModelScope.launch { repository.setHaptics(enabled) }
     }
 
     fun resetFiltersAndPlay() {
@@ -287,11 +383,10 @@ class MainViewModel(
     ) {
         puzzleTransitionJob?.cancel()
         wrongFlashJob?.cancel()
-        recordAbandonedAttemptIfNeeded()
 
         val prefs = preferences.value
-        val minR = overrideMin ?: prefs.minRating
-        val maxR = overrideMax ?: prefs.maxRating
+        val minR = overrideMin ?: prefs.effectiveMinRating
+        val maxR = overrideMax ?: prefs.effectiveMaxRating
         val themes = overrideThemes ?: prefs.selectedThemes
         val excludeId = _activePuzzle.value?.puzzle?.id.orEmpty()
 
@@ -315,26 +410,29 @@ class MainViewModel(
     }
 
     fun retryCurrentPuzzle() {
-        recordAbandonedAttemptIfNeeded()
         val current = _activePuzzle.value ?: return
         startPuzzle(current.puzzle, alreadyRated = current.hasRecordedRating)
     }
 
     /**
-     * Solving after a mistake or a hint costs rating, so leaving such a puzzle unfinished
-     * (Next or Retry) must cost the same; otherwise skipping would dodge every loss.
+     * As on Lichess, a puzzle is missed from the first mistake or hint, and the miss is rated
+     * right then. Rating it only on Next or Retry let closing the app, or the system killing it,
+     * dodge the loss. Solving it afterwards marks it solved without rating it again.
      */
-    private fun recordAbandonedAttemptIfNeeded() {
-        val state = _activePuzzle.value ?: return
-        if (state.isFinished || state.hasRecordedRating) return
-        if (state.mistakes == 0 && !state.usedHint) return
-        _activePuzzle.update { it?.copy(hasRecordedRating = true) }
+    private fun rateMissOnce(state: ActivePuzzleState, mistakes: Int, usedHint: Boolean) {
+        if (state.hasRecordedRating) return
+        val puzzleId = state.puzzle.id
+        _activePuzzle.update { if (it?.puzzle?.id == puzzleId) it.copy(hasRecordedRating = true) else it }
+        savedState[KEY_PUZZLE_RATED] = true
         viewModelScope.launch {
-            repository.recordPuzzleFailedAttempt(
+            val (_, delta) = repository.recordPuzzleFailedAttempt(
                 puzzle = state.puzzle,
-                mistakes = state.mistakes,
-                usedHint = state.usedHint
+                mistakes = mistakes,
+                usedHint = usedHint
             )
+            _activePuzzle.update { curr ->
+                if (curr?.puzzle?.id == puzzleId) curr.copy(lastRatingDelta = delta) else curr
+            }
         }
     }
 
@@ -366,6 +464,8 @@ class MainViewModel(
             .map { ThemeFormatter.format(it) }
             .filter { it.isNotEmpty() }
 
+        savedState[KEY_PUZZLE_ID] = puzzle.id
+        savedState[KEY_PUZZLE_RATED] = alreadyRated
         _activePuzzle.value = ActivePuzzleState(
             puzzle = puzzle,
             playerColor = playerColor,
@@ -419,14 +519,14 @@ class MainViewModel(
                         it?.copy(pendingPromotion = selected to square)
                     }
                 } else {
-                    attemptPlayerMove(matchingMoves.first())
+                    playMove(matchingMoves.first())
                 }
                 return
             }
         }
 
         val piece = board.pieceAt(square)
-        if (piece != null && piece.color == board.activeColor && piece.color == state.playerColor) {
+        if (piece != null && piece.color == board.activeColor && piece.color == state.movableColor) {
             val legal = ChessEngine.legalMovesFrom(board, square)
             _activePuzzle.update {
                 it?.copy(
@@ -448,7 +548,7 @@ class MainViewModel(
 
         val board = state.displayedBoard
         val piece = board.pieceAt(from) ?: return
-        if (piece.color != board.activeColor || piece.color != state.playerColor) return
+        if (piece.color != board.activeColor || piece.color != state.movableColor) return
 
         val matchingMoves = ChessEngine.legalMovesFrom(board, from).filter { it.to == to }
         if (matchingMoves.isEmpty()) {
@@ -467,7 +567,60 @@ class MainViewModel(
                 )
             }
         } else {
-            attemptPlayerMove(matchingMoves.first())
+            playMove(matchingMoves.first())
+        }
+    }
+
+    /** A move on the board: an attempt at the solution, or a free move once the puzzle is over. */
+    private fun playMove(move: ChessMove) {
+        if (_activePuzzle.value?.isFinished == true) exploreMove(move) else attemptPlayerMove(move)
+    }
+
+    /**
+     * After the puzzle: plays [move] from the position on screen, for either side, without any
+     * rating. Moves after that position are dropped, so trying a sideline branches off there.
+     */
+    private fun exploreMove(move: ChessMove) {
+        _activePuzzle.update { state ->
+            if (state == null || !state.isFinished) return@update state
+            val ply = state.viewPlyIndex.coerceIn(0, state.boardHistory.lastIndex)
+            val from = state.boardHistory[ply]
+            val after = ChessEngine.applyMove(from, move)
+            state.copy(
+                boardHistory = state.boardHistory.take(ply + 1) + after,
+                moveHistorySan = state.moveHistorySan.take(ply) + ChessEngine.toSan(from, move),
+                moveHistoryMoves = state.moveHistoryMoves.take(ply) + move,
+                viewPlyIndex = ply + 1,
+                selectedSquare = null,
+                legalTargetsFromSelected = emptyList(),
+                pendingPromotion = null
+            )
+        }
+    }
+
+    /** Puts the solution line back after exploring, showing its final position. */
+    fun returnToSolutionLine() {
+        _activePuzzle.update { state ->
+            val line = state?.mainLine ?: return@update state
+            state.copy(
+                boardHistory = line.boards,
+                moveHistorySan = line.sans,
+                moveHistoryMoves = line.moves,
+                viewPlyIndex = line.boards.lastIndex,
+                selectedSquare = null,
+                legalTargetsFromSelected = emptyList(),
+                pendingPromotion = null
+            )
+        }
+    }
+
+    /** Opens [puzzleId] on the Play screen, e.g. from the Dashboard. A replay is not rated again. */
+    fun playPuzzle(puzzleId: String) {
+        viewModelScope.launch {
+            val puzzle = repository.getPuzzleById(puzzleId) ?: return@launch
+            _noMatchingPuzzles.value = false
+            selectDestination(AppDestination.PLAY)
+            startPuzzle(puzzle, alreadyRated = true)
         }
     }
 
@@ -483,7 +636,7 @@ class MainViewModel(
         }
 
         if (move != null) {
-            attemptPlayerMove(move)
+            playMove(move)
         }
     }
 
@@ -526,7 +679,7 @@ class MainViewModel(
                         wrongMoveSquares = null,
                         hasRecordedRating = true,
                         status = PuzzlePlayStatus.SOLVED
-                    )
+                    )?.withMainLine()
                 }
                 viewModelScope.launch {
                     val result = repository.recordPuzzleSolved(
@@ -569,7 +722,9 @@ class MainViewModel(
                     val replyUci = moves.getOrNull(nextIdx) ?: return@launch
                     val replyMove = ChessEngine.parseUciMove(boardAfter, replyUci)
                     if (replyMove == null) {
-                        _activePuzzle.update { it?.copy(status = PuzzlePlayStatus.SOLVED, hasRecordedRating = true) }
+                        _activePuzzle.update {
+                            it?.copy(status = PuzzlePlayStatus.SOLVED, hasRecordedRating = true)?.withMainLine()
+                        }
                         val result = repository.recordPuzzleSolved(
                             puzzle = state.puzzle,
                             mistakes = latest.mistakes,
@@ -609,6 +764,7 @@ class MainViewModel(
                     status = PuzzlePlayStatus.WRONG_MOVE
                 )
             }
+            rateMissOnce(state, mistakes = state.mistakes + 1, usedHint = state.usedHint)
             wrongFlashJob = viewModelScope.launch {
                 delay(700L)
                 _activePuzzle.update { it?.copy(wrongMoveSquares = null) }
@@ -618,7 +774,7 @@ class MainViewModel(
 
     fun requestHint() {
         val state = _activePuzzle.value ?: return
-        if (!state.isInteractive) return
+        if (!state.isInteractive || state.isFinished) return
         // Between a correct move and the opponent's reply the next expected move is the
         // opponent's; hinting then would reveal their reply and still count as a used hint.
         if (state.displayedBoard.activeColor != state.playerColor) return
@@ -636,6 +792,7 @@ class MainViewModel(
                 legalTargetsFromSelected = ChessEngine.legalMovesFrom(it.displayedBoard, expectedMove.from)
             )
         }
+        rateMissOnce(state, mistakes = state.mistakes, usedHint = true)
     }
 
     fun revealSolution() {
@@ -659,7 +816,6 @@ class MainViewModel(
             idx++
         }
 
-        val shouldRateMiss = !state.hasRecordedRating
         val currentPly = state.viewPlyIndex.coerceIn(0, history.lastIndex)
         _activePuzzle.update {
             it?.copy(
@@ -678,21 +834,10 @@ class MainViewModel(
                 usedHint = true,
                 hasRecordedRating = true,
                 status = PuzzlePlayStatus.SOLUTION_REVEALED
-            )
+            )?.withMainLine()
         }
 
-        if (shouldRateMiss) {
-            viewModelScope.launch {
-                val (_, delta) = repository.recordPuzzleFailedAttempt(
-                    puzzle = state.puzzle,
-                    mistakes = state.mistakes + 1,
-                    usedHint = true
-                )
-                _activePuzzle.update { curr ->
-                    if (curr?.puzzle?.id == state.puzzle.id) curr.copy(lastRatingDelta = delta) else curr
-                }
-            }
-        }
+        rateMissOnce(state, mistakes = state.mistakes + 1, usedHint = true)
     }
 
     fun stepHistoryBack() {
@@ -732,10 +877,14 @@ class MainViewModel(
         /** How often catalog counts are re-read while an import is writing to the catalog. */
         const val IMPORT_REFRESH_MS = 15_000L
 
+        private const val KEY_DESTINATION = "destination"
+        private const val KEY_PUZZLE_ID = "puzzle_id"
+        private const val KEY_PUZZLE_RATED = "puzzle_rated"
+
         val Factory = viewModelFactory {
             initializer {
                 val app = this[APPLICATION_KEY] as PocketTacticsApplication
-                MainViewModel(app.repository, WorkManagerDownloadController(app))
+                MainViewModel(app.repository, WorkManagerDownloadController(app), createSavedStateHandle())
             }
         }
     }

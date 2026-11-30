@@ -1,15 +1,17 @@
 package rocks.urzahil.pockettactics
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -17,14 +19,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.Insights
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.outlined.CloudDownload
-import androidx.compose.material.icons.outlined.Extension
-import androidx.compose.material.icons.outlined.Insights
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -40,16 +34,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import rocks.urzahil.pockettactics.ui.AppDestination
 import rocks.urzahil.pockettactics.ui.MainViewModel
+import rocks.urzahil.pockettactics.ui.icons.CloudDownload
+import rocks.urzahil.pockettactics.ui.icons.Extension
+import rocks.urzahil.pockettactics.ui.icons.Insights
+import rocks.urzahil.pockettactics.ui.icons.Tune
 import rocks.urzahil.pockettactics.ui.screens.DashboardScreen
 import rocks.urzahil.pockettactics.ui.screens.DatabaseSyncScreen
 import rocks.urzahil.pockettactics.ui.screens.FilterCatalogScreen
@@ -57,14 +55,34 @@ import rocks.urzahil.pockettactics.ui.screens.PuzzlePlayScreen
 import rocks.urzahil.pockettactics.ui.theme.PocketTacticsTheme
 
 class MainActivity : ComponentActivity() {
+    private val viewModel: MainViewModel by viewModels { MainViewModel.Factory }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // A restored activity keeps the screen it was on rather than re-applying the old intent.
+        if (savedInstanceState == null) handleIntent(intent)
         setContent {
             PocketTacticsTheme {
-                PocketTacticsApp()
+                PocketTacticsApp(viewModel)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_LIBRARY, false) == true) {
+            viewModel.selectDestination(AppDestination.LIBRARY)
+        }
+    }
+
+    companion object {
+        /** Set by the download notification: open the Library screen, which shows the progress. */
+        const val EXTRA_OPEN_LIBRARY = "rocks.urzahil.pockettactics.OPEN_LIBRARY"
     }
 }
 
@@ -72,10 +90,9 @@ class MainActivity : ComponentActivity() {
 fun PocketTacticsApp(viewModel: MainViewModel = viewModel(factory = MainViewModel.Factory)) {
     val destination by viewModel.selectedDestination.collectAsStateWithLifecycle()
     val stats by viewModel.stats.collectAsStateWithLifecycle()
+    val hasCatalog by viewModel.hasCatalog.collectAsStateWithLifecycle()
     val solvedHistoryCount by viewModel.solvedHistoryCount.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
-    val ratingHistory by viewModel.ratingHistory.collectAsStateWithLifecycle()
-    val themePerformance by viewModel.themePerformance.collectAsStateWithLifecycle()
     val activePuzzle by viewModel.activePuzzle.collectAsStateWithLifecycle()
     val isLoadingPuzzle by viewModel.isLoadingPuzzle.collectAsStateWithLifecycle()
     val noMatchingPuzzles by viewModel.noMatchingPuzzles.collectAsStateWithLifecycle()
@@ -149,6 +166,7 @@ fun PocketTacticsApp(viewModel: MainViewModel = viewModel(factory = MainViewMode
                     AppDestination.PLAY -> {
                         PuzzlePlayScreen(
                             stats = stats,
+                            hasCatalog = hasCatalog,
                             preferences = preferences,
                             activePuzzle = activePuzzle,
                             isLoadingPuzzle = isLoadingPuzzle,
@@ -163,6 +181,7 @@ fun PocketTacticsApp(viewModel: MainViewModel = viewModel(factory = MainViewMode
                             onRevealSolution = viewModel::revealSolution,
                             onRetryPuzzle = viewModel::retryCurrentPuzzle,
                             onNextPuzzle = { viewModel.loadNextPuzzle() },
+                            onReturnToSolution = viewModel::returnToSolutionLine,
                             onStepBack = viewModel::stepHistoryBack,
                             onStepForward = viewModel::stepHistoryForward,
                             onJumpToPly = viewModel::jumpToPly,
@@ -181,11 +200,13 @@ fun PocketTacticsApp(viewModel: MainViewModel = viewModel(factory = MainViewMode
                         val themeCounts by viewModel.themeCounts.collectAsStateWithLifecycle()
                         val draftMatchingCount by viewModel.draftMatchingCount.collectAsStateWithLifecycle()
                         val ratingBounds by viewModel.ratingBounds.collectAsStateWithLifecycle()
+                        val themeCountsLoading by viewModel.themeCountsLoading.collectAsStateWithLifecycle()
                         FilterCatalogScreen(
                             preferences = preferences,
                             ratingBounds = ratingBounds,
                             themeCounts = themeCounts,
                             matchingUnsolvedCount = draftMatchingCount,
+                            themeCountsLoading = themeCountsLoading,
                             onDraftChanged = viewModel::updateDraftFilter,
                             onUpdateFilters = viewModel::applyFilters,
                             modifier = Modifier.weight(1f)
@@ -193,12 +214,20 @@ fun PocketTacticsApp(viewModel: MainViewModel = viewModel(factory = MainViewMode
                     }
 
                     AppDestination.DASHBOARD -> {
+                        // Collected only here, like the Topics queries above.
+                        val historySummary by viewModel.historySummary.collectAsStateWithLifecycle()
+                        val recentHistory by viewModel.recentHistory.collectAsStateWithLifecycle()
+                        val ratingCurve by viewModel.ratingCurve.collectAsStateWithLifecycle()
+                        val themePerformance by viewModel.themePerformance.collectAsStateWithLifecycle()
                         DashboardScreen(
                             preferences = preferences,
                             stats = stats,
                             solvedHistoryCount = solvedHistoryCount,
-                            ratingHistory = ratingHistory,
+                            historySummary = historySummary,
+                            recentHistory = recentHistory,
+                            ratingCurve = ratingCurve,
                             themePerformance = themePerformance,
+                            onReplayPuzzle = viewModel::playPuzzle,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -212,6 +241,9 @@ fun PocketTacticsApp(viewModel: MainViewModel = viewModel(factory = MainViewMode
                             onStartDownload = startDownload,
                             onStopDownload = viewModel::stopDownload,
                             onSelectBoardStyle = viewModel::setBoardStyle,
+                            onSetHideThemesUntilSolved = viewModel::setHideThemesUntilSolved,
+                            onSetMoveSounds = viewModel::setMoveSounds,
+                            onSetHaptics = viewModel::setHaptics,
                             modifier = Modifier.weight(1f)
                         )
                     }

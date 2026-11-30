@@ -15,6 +15,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlin.io.path.createTempDirectory
+import androidx.lifecycle.SavedStateHandle
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,12 +33,16 @@ import rocks.urzahil.pockettactics.data.DownloadProgress
 import rocks.urzahil.pockettactics.data.EloRatingCalculator
 import rocks.urzahil.pockettactics.data.LichessDownloader
 import rocks.urzahil.pockettactics.data.PreferencesStore
+import rocks.urzahil.pockettactics.data.ProgressDatabase
 import rocks.urzahil.pockettactics.data.PuzzleRepository
 import rocks.urzahil.pockettactics.data.RatingBounds
 import rocks.urzahil.pockettactics.data.RatingFilter
+import rocks.urzahil.pockettactics.data.SolvedLedger
+import rocks.urzahil.pockettactics.data.ThemeCount
 import rocks.urzahil.pockettactics.download.DownloadController
 import rocks.urzahil.pockettactics.testing.SamplePuzzles
 import rocks.urzahil.pockettactics.testing.inMemoryDatabase
+import rocks.urzahil.pockettactics.testing.inMemoryProgressDatabase
 import rocks.urzahil.pockettactics.testing.InMemoryPreferencesDataStore
 
 /**
@@ -50,6 +55,7 @@ class MainViewModelTest {
 
     private val dispatcher = StandardTestDispatcher()
     private lateinit var db: AppDatabase
+    private lateinit var progressDb: ProgressDatabase
     private val downloads = FakeDownloadController()
 
     @Before
@@ -57,32 +63,45 @@ class MainViewModelTest {
         Dispatchers.setMain(dispatcher)
         // Room runs its queries on the test dispatcher, so virtual time drives everything.
         db = inMemoryDatabase(queryContext = dispatcher)
+        progressDb = inMemoryProgressDatabase(queryContext = dispatcher)
     }
 
     @After
     fun tearDown() {
         db.close()
+        progressDb.close()
         Dispatchers.resetMain()
     }
 
     private fun sq(name: String) = requireNotNull(Square.fromAlgebraic(name))
 
-    private suspend fun TestScope.newViewModel(vararg rows: String = arrayOf(SamplePuzzles.MATE_ROW)):
-        Pair<MainViewModel, PuzzleRepository> {
+    private suspend fun TestScope.newViewModel(
+        vararg rows: String = arrayOf(SamplePuzzles.MATE_ROW),
+        savedState: SavedStateHandle = SavedStateHandle()
+    ): Pair<MainViewModel, PuzzleRepository> {
         val dao = db.puzzleDao()
         val parsed = rows.map { SamplePuzzles.parse(it) }
         dao.insertBatchWithThemes(parsed.map { it.first }, parsed.flatMap { it.second })
+        val progressDao = progressDb.progressDao()
         val repository = PuzzleRepository(
             puzzleDao = dao,
+            progressDao = progressDao,
             preferencesStore = PreferencesStore(InMemoryPreferencesDataStore()),
-            downloader = LichessDownloader(dao, archiveDir = createTempDirectory("archive").toFile())
+            downloader = LichessDownloader(
+                dao,
+                SolvedLedger.of(progressDao),
+                archiveDir = createTempDirectory("archive").toFile()
+            )
         )
-        val vm = MainViewModel(repository, downloads)
+        val vm = MainViewModel(repository, downloads, savedState)
         advanceUntilIdle() // loads the first puzzle and plays the opponent's setup move
         return vm to repository
     }
 
     private fun MainViewModel.play(from: String, to: String) = onPieceDragged(sq(from), sq(to))
+
+    /** Every rated attempt, oldest first. */
+    private suspend fun ratedAttempts() = progressDb.progressDao().observeRecentHistory(1000).first().reversed()
 
     @Test
     fun `loads a puzzle and plays the opponent's setup move`() = runTest(dispatcher) {
@@ -109,7 +128,7 @@ class MainViewModelTest {
         assertEquals(listOf("Bxg3", "Rxe7", "Qb1+", "Nc1", "Qxc1+", "Qxc1"), state.moveHistorySan)
         assertTrue(state.lastRatingDelta!! > 0)
         assertEquals(1, repository.statsFlow.first().solvedCount)
-        val history = repository.ratingHistoryFlow.first().single()
+        val history = ratedAttempts().single()
         assertTrue(history.solvedCleanly)
         assertTrue(repository.preferencesFlow.first().userRating > EloRatingCalculator.INITIAL_RATING)
     }
@@ -136,13 +155,13 @@ class MainViewModelTest {
         while (vm.activePuzzle.value!!.puzzle.id != "00008") {
             vm.loadNextPuzzle(); advanceUntilIdle()
         }
-        val ratedBefore = repository.ratingHistoryFlow.first().size
+        val ratedBefore = ratedAttempts().size
 
         vm.play("h2", "g3")
         vm.loadNextPuzzle()
         advanceUntilIdle()
 
-        val history = repository.ratingHistoryFlow.first()
+        val history = ratedAttempts()
         assertEquals(ratedBefore + 1, history.size)
         assertFalse(history.last().solvedCleanly)
         assertEquals("00008", history.last().puzzleId)
@@ -150,11 +169,76 @@ class MainViewModelTest {
     }
 
     @Test
+    fun `a mistake is rated at once, so closing the app cannot dodge it`() = runTest(dispatcher) {
+        val (vm, _) = newViewModel()
+
+        vm.play("h2", "g3"); advanceUntilIdle()
+
+        val miss = ratedAttempts().single()
+        assertFalse(miss.solvedCleanly)
+        assertEquals(1, miss.mistakes)
+        assertTrue(vm.activePuzzle.value!!.hasRecordedRating)
+
+        // A second mistake and a hint do not rate it again.
+        vm.play("h2", "g3"); advanceUntilIdle()
+        vm.requestHint(); advanceUntilIdle()
+        assertEquals(1, ratedAttempts().size)
+    }
+
+    @Test
+    fun `a hint is rated as a miss at once and the solve after it is not rated`() = runTest(dispatcher) {
+        val (vm, repository) = newViewModel()
+
+        vm.requestHint(); advanceUntilIdle()
+        assertTrue(ratedAttempts().single().usedHint)
+
+        vm.play("e6", "e7"); advanceUntilIdle()
+        vm.play("b3", "c1"); advanceUntilIdle()
+        vm.play("h6", "c1"); advanceUntilIdle()
+
+        assertEquals(PuzzlePlayStatus.SOLVED, vm.activePuzzle.value!!.status)
+        assertTrue("the miss's rating change is shown", vm.activePuzzle.value!!.lastRatingDelta!! < 0)
+        assertEquals(1, ratedAttempts().size)
+        assertEquals(1, repository.statsFlow.first().solvedCount)
+    }
+
+    @Test
+    fun `the screen and the puzzle on the board survive the process being killed`() = runTest(dispatcher) {
+        val savedState = SavedStateHandle()
+        val (vm, _) = newViewModel(SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW, savedState = savedState)
+        val puzzleId = vm.activePuzzle.value!!.puzzle.id
+        vm.play("a1", "a2") // no legal move there: nothing happens
+        vm.requestHint(); advanceUntilIdle()
+        vm.selectDestination(AppDestination.DASHBOARD)
+
+        // A new ViewModel over the same database and saved state, as after the process died.
+        val restored = MainViewModel(
+            PuzzleRepository(
+                puzzleDao = db.puzzleDao(),
+                progressDao = progressDb.progressDao(),
+                preferencesStore = PreferencesStore(InMemoryPreferencesDataStore()),
+                downloader = LichessDownloader(
+                    db.puzzleDao(),
+                    SolvedLedger.of(progressDb.progressDao()),
+                    archiveDir = createTempDirectory("archive").toFile()
+                )
+            ),
+            downloads,
+            savedState
+        )
+        advanceUntilIdle()
+
+        assertEquals(AppDestination.DASHBOARD, restored.selectedDestination.value)
+        assertEquals(puzzleId, restored.activePuzzle.value!!.puzzle.id)
+        assertTrue("already rated, so solving it now is not rated again", restored.activePuzzle.value!!.hasRecordedRating)
+    }
+
+    @Test
     fun `skipping without a mistake or hint is free`() = runTest(dispatcher) {
         val (vm, repository) = newViewModel()
         vm.loadNextPuzzle()
         advanceUntilIdle()
-        assertEquals(0, repository.ratingHistoryFlow.first().size)
+        assertEquals(0, ratedAttempts().size)
     }
 
     @Test
@@ -164,14 +248,14 @@ class MainViewModelTest {
 
             vm.play("h2", "g3")
             vm.retryCurrentPuzzle(); advanceUntilIdle()
-            assertEquals(1, repository.ratingHistoryFlow.first().size)
+            assertEquals(1, ratedAttempts().size)
 
             vm.play("e6", "e7"); advanceUntilIdle()
             vm.play("b3", "c1"); advanceUntilIdle()
             vm.play("h6", "c1"); advanceUntilIdle()
 
             assertEquals(PuzzlePlayStatus.SOLVED, vm.activePuzzle.value!!.status)
-            assertEquals(1, repository.ratingHistoryFlow.first().size)
+            assertEquals(1, ratedAttempts().size)
             assertEquals(1, repository.statsFlow.first().solvedCount)
         }
 
@@ -217,7 +301,118 @@ class MainViewModelTest {
         assertEquals(6, state.moveHistorySan.size)
         assertTrue(state.lastRatingDelta!! < 0)
         assertEquals(0, repository.statsFlow.first().solvedCount)
-        assertFalse(repository.ratingHistoryFlow.first().single().solvedCleanly)
+        assertFalse(ratedAttempts().single().solvedCleanly)
+    }
+
+    @Test
+    fun `a finished puzzle can be explored freely, for both sides, and put back`() = runTest(dispatcher) {
+        val (vm, _) = newViewModel()
+        vm.revealSolution(); advanceUntilIdle()
+        val solution = vm.activePuzzle.value!!.moveHistorySan
+        assertFalse(vm.activePuzzle.value!!.isExploring)
+
+        // Branch off right after the setup move with a different White move...
+        vm.jumpToPly(1)
+        assertTrue(vm.activePuzzle.value!!.isInteractive)
+        vm.play("h2", "g3")
+        var state = vm.activePuzzle.value!!
+        assertTrue(state.isExploring)
+        assertEquals(listOf("Bxg3", "hxg3"), state.moveHistorySan)
+        assertEquals(PieceColor.BLACK, state.movableColor)
+
+        // ...and answer it for Black.
+        vm.play("b2", "b1")
+        state = vm.activePuzzle.value!!
+        assertEquals(listOf("Bxg3", "hxg3", "Qb1+"), state.moveHistorySan)
+        assertEquals(3, state.viewPlyIndex)
+        advanceUntilIdle()
+        assertEquals("exploring is not rated", 1, ratedAttempts().size)
+
+        vm.returnToSolutionLine()
+        state = vm.activePuzzle.value!!
+        assertFalse(state.isExploring)
+        assertEquals(solution, state.moveHistorySan)
+        assertEquals(state.boardHistory.lastIndex, state.viewPlyIndex)
+    }
+
+    @Test
+    fun `a puzzle from the recent list replays on the Play screen without being rated again`() =
+        runTest(dispatcher) {
+            val (vm, repository) = newViewModel()
+            vm.play("e6", "e7"); advanceUntilIdle()
+            vm.play("b3", "c1"); advanceUntilIdle()
+            vm.play("h6", "c1"); advanceUntilIdle()
+            vm.selectDestination(AppDestination.DASHBOARD)
+
+            vm.playPuzzle("00008"); advanceUntilIdle()
+
+            val state = vm.activePuzzle.value!!
+            assertEquals(AppDestination.PLAY, vm.selectedDestination.value)
+            assertEquals("00008", state.puzzle.id)
+            assertEquals(PuzzlePlayStatus.PLAYER_TURN, state.status)
+            assertTrue(state.hasRecordedRating)
+            vm.play("h2", "g3"); advanceUntilIdle()
+            assertEquals("the miss on a replay is not rated", 1, ratedAttempts().size)
+            assertEquals(1, repository.statsFlow.first().solvedCount)
+        }
+
+    @Test
+    fun `my level serves puzzles around the user's rating`() = runTest(dispatcher) {
+        val (vm, _) = newViewModel(
+            SamplePuzzles.withRating("EASY", 1000),
+            SamplePuzzles.withRating("NEAR", 1600),
+            SamplePuzzles.withRating("HARD", 2600)
+        )
+
+        vm.applyFilters(RatingFilter.NO_MIN, RatingFilter.NO_MAX, emptySet(), jumpToPlay = true, matchMyRating = true)
+        advanceUntilIdle()
+
+        // The starting rating is 1500, so the window is 1300-1700.
+        assertEquals("NEAR", vm.activePuzzle.value!!.puzzle.id)
+    }
+
+    @Test
+    fun `the catalog is known at once, and theme counts not yet built are built in the background`() =
+        runTest(dispatcher) {
+            val (vm, _) = newViewModel(SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW, SamplePuzzles.FORK_ROW)
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.themeCounts.collect {} }
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.themeCountsLoading.collect {} }
+            advanceUntilIdle()
+
+            assertEquals(true, vm.hasCatalog.value)
+            assertFalse(vm.themeCountsLoading.value)
+            val counts = vm.themeCounts.value.associate { it.theme to it.unsolvedCount }
+            assertEquals(1, counts["fork"])
+            assertEquals(1, counts["crushing"])
+        }
+
+    @Test
+    fun `theme counts are not rebuilt while a download runs, which would slow the import`() =
+        runTest(dispatcher) {
+            // Still downloading the archive: the import has not begun, but it is about to.
+            downloads.progress.value = DownloadProgress(isRunning = true)
+            val (vm, _) = newViewModel(SamplePuzzles.MATE_ROW, SamplePuzzles.FORK_ROW)
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.themeCounts.collect {} }
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.themeCountsLoading.collect {} }
+            advanceUntilIdle()
+
+            assertFalse(db.puzzleDao().themeCountsReady())
+            assertFalse("nothing to wait for on Topics during a download", vm.themeCountsLoading.value)
+            assertEquals(emptyList<ThemeCount>(), vm.themeCounts.value)
+
+            // The download stopped part-way: now the counts are rebuilt.
+            downloads.progress.value = DownloadProgress()
+            advanceUntilIdle()
+
+            assertTrue(db.puzzleDao().themeCountsReady())
+            assertEquals(1, vm.themeCounts.value.single { it.theme == "fork" }.unsolvedCount)
+        }
+
+    @Test
+    fun `an empty catalog is reported as empty, not as unknown`() = runTest(dispatcher) {
+        val (vm, _) = newViewModel(*emptyArray<String>())
+        assertEquals(false, vm.hasCatalog.value)
+        assertNull(vm.activePuzzle.value)
     }
 
     @Test
@@ -304,6 +499,8 @@ class MainViewModelTest {
     @Test
     fun `catalog counts are re-read every few seconds while the archive is imported`() = runTest(dispatcher) {
         val (vm, _) = newViewModel()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.stats.collect {} }
+        advanceUntilIdle()
         assertEquals(1, vm.stats.value.totalCount)
 
         downloads.progress.value = DownloadProgress(isRunning = true, isImporting = true)

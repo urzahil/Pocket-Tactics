@@ -29,16 +29,27 @@ class PuzzleDaoTest {
     }
 
     @Test
-    fun `re-importing a solved puzzle keeps it solved`() = runTest {
+    fun `marking puzzles solved in chunks flags every listed puzzle that is in the catalog`() = runTest {
+        insert(1L, SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW, SamplePuzzles.FORK_ROW)
+        // More ids than one statement takes, most of them not in the catalog.
+        val ids = (1..1200).map { "missing$it" } + listOf("0000D", "0008Q")
+
+        dao.markAllSolved(ids)
+
+        assertEquals(2, dao.observeSolvedCount().first())
+        assertTrue(dao.hasUnsolved())
+        assertFalse(requireNotNull(dao.getPuzzleById("00008")).isSolved)
+    }
+
+    @Test
+    fun `a batch written without replacing themes keeps the rows' earlier themes`() = runTest {
         insert(1L, SamplePuzzles.ENDGAME_ROW)
-        dao.markPuzzleSolved("0000D", solvedAtEpochMs = 5L, mistakes = 0, usedHint = false, rating = 1501)
+        val retagged = SamplePuzzles.parse(SamplePuzzles.ENDGAME_ROW.replace("advantage endgame short", "crushing"))
 
-        // A refresh writes the row again with isSolved = false from the CSV.
-        insert(2L, SamplePuzzles.ENDGAME_ROW)
+        dao.insertBatchWithThemes(listOf(retagged.first), retagged.second, replaceThemes = false)
 
-        assertEquals(1, dao.countPuzzles())
-        assertEquals(1, dao.observeSolvedCount().first())
-        assertFalse(dao.hasUnsolved())
+        assertEquals(4, dao.countThemeRowsCapped(listOf("advantage", "endgame", "short", "crushing"), 10))
+        assertTrue(dao.hasAnyPuzzle())
     }
 
     @Test
@@ -46,22 +57,22 @@ class PuzzleDaoTest {
         insert(1L, SamplePuzzles.ENDGAME_ROW)
         val retagged = SamplePuzzles.ENDGAME_ROW.replace("advantage endgame short", "crushing endgame")
         insert(2L, retagged)
+        ThemeCountsBuilder(dao).rebuild()
 
         val themes = dao.observeThemeCounts(0, 4000).first().map { it.theme }.toSet()
         assertEquals(setOf("crushing", "endgame"), themes)
     }
 
     @Test
-    fun `prune removes only puzzles from other imports and keeps the solved ledger`() = runTest {
+    fun `prune removes only puzzles from other imports and their themes`() = runTest {
         insert(1L, SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW)
-        dao.markPuzzleSolved("00008", solvedAtEpochMs = 5L, mistakes = 0, usedHint = false, rating = 1877)
         insert(2L, SamplePuzzles.ENDGAME_ROW, SamplePuzzles.FORK_ROW)
 
         val removed = dao.pruneCatalogToImport(2L)
 
         assertEquals(1, removed)
         assertEquals(2, dao.countPuzzles())
-        assertEquals(1, dao.observeTotalSolvedHistoryCount().first())
+        ThemeCountsBuilder(dao).rebuild()
         val themes = dao.observeThemeCounts(0, 4000).first().map { it.theme }
         assertFalse("themes of the pruned puzzle are gone", "hangingPiece" in themes)
         assertTrue("fork" in themes)
@@ -86,7 +97,7 @@ class PuzzleDaoTest {
         assertEquals("0000D", dao.findFirstUnsolvedPuzzleByThemes(first, last, listOf("short", "pin"), 0, 4000, "")?.id)
         assertNull(dao.findFirstUnsolvedPuzzleByThemes(first, last, listOf("fork"), 1400, 4000, ""))
 
-        dao.markPuzzleSolved("0008Q", 1L, 0, false, 1320)
+        dao.markPuzzleFlagSolved("0008Q")
         assertNull(dao.findFirstUnsolvedPuzzleByThemes(first, last, listOf("fork"), 0, 4000, ""))
         assertNotNull(dao.findFirstUnsolvedPuzzle(first, last, 0, 4000, ""))
     }
@@ -116,19 +127,63 @@ class PuzzleDaoTest {
     }
 
     @Test
-    fun `theme performance aggregates clean solves per primary theme`() = runTest {
-        fun entry(theme: String, clean: Boolean) = RatingHistoryEntity(
-            puzzleId = "p", timestampEpochMs = 1L, ratingBefore = 1500, ratingAfter = 1500,
-            ratingDelta = 0, puzzleRating = 1500, solvedCleanly = clean, usedHint = false,
-            mistakes = 0, primaryTheme = theme
-        )
-        dao.insertRatingHistory(entry("fork", true))
-        dao.insertRatingHistory(entry("fork", false))
-        dao.insertRatingHistory(entry("pin", true))
+    fun `the index-driven lookups for sparse filters agree with the rowid walk`() = runTest {
+        insert(1L, SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW, SamplePuzzles.FORK_ROW)
+        val range = dao.getRowIdRange()
+        val first = requireNotNull(range.lowest)
+        val last = requireNotNull(range.highest)
 
-        val stats = dao.observeThemePerformance().first().associateBy { it.theme }
-        assertEquals(2, stats.getValue("fork").attempts)
-        assertEquals(50, stats.getValue("fork").accuracyPercent)
-        assertEquals(100, stats.getValue("pin").accuracyPercent)
+        assertEquals(3, dao.countUnsolvedInRatingCapped(0, 4000, 10))
+        assertEquals(2, dao.countUnsolvedInRatingCapped(0, 4000, 2))
+        assertEquals(0, dao.countUnsolvedInRatingCapped(3000, 4000, 10))
+        // advantage appears on two puzzles, fork on one.
+        assertEquals(3, dao.countThemeRowsCapped(listOf("advantage", "fork"), 10))
+        assertEquals(0, dao.countThemeRowsCapped(listOf("zugzwang"), 10))
+
+        assertEquals("00008", dao.findFirstUnsolvedInSparseRating(first, last, 0, 4000, "")?.id)
+        assertEquals("0000D", dao.findFirstUnsolvedInSparseRating(first + 1, last, 0, 4000, "")?.id)
+        assertEquals("0008Q", dao.findFirstUnsolvedInSparseRating(first, last, 1300, 1400, "")?.id)
+        assertNull(dao.findFirstUnsolvedInSparseRating(first, last, 1300, 1400, "0008Q"))
+
+        assertEquals("0000D", dao.findFirstUnsolvedInSparseRatingByThemes(first, last, listOf("short"), 0, 4000, "")?.id)
+        assertNull(dao.findFirstUnsolvedInSparseRatingByThemes(first, last, listOf("fork"), 1400, 4000, ""))
+
+        assertEquals("0000D", dao.findFirstUnsolvedWithRareThemes(first, last, listOf("advantage", "fork"), 0, 4000, "")?.id)
+        assertEquals("0008Q", dao.findFirstUnsolvedWithRareThemes(first + 2, last, listOf("advantage"), 0, 4000, "")?.id)
+        assertEquals("0008Q", dao.findFirstUnsolvedWithRareThemes(first, last, listOf("advantage"), 0, 4000, "0000D")?.id)
+        assertNull(dao.findFirstUnsolvedWithRareThemes(first, last, listOf("advantage"), 1600, 4000, ""))
+
+        dao.markPuzzleFlagSolved("0008Q")
+        assertNull(dao.findFirstUnsolvedWithRareThemes(first, last, listOf("fork"), 0, 4000, ""))
+        assertNull(dao.findFirstUnsolvedInSparseRating(first, last, 1300, 1400, ""))
+    }
+
+    @Test
+    fun `theme counts sum a rating range, follow solves and go stale when an import starts`() = runTest {
+        insert(1L, SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW, SamplePuzzles.FORK_ROW)
+        assertFalse("never built", dao.themeCountsReady())
+
+        ThemeCountsBuilder(dao).rebuild()
+        assertTrue(dao.themeCountsReady())
+        assertTrue(dao.observeThemeCountsReady().first())
+        // advantage: 0000D (1501) and 0008Q (1320); short: the same two; fork: 0008Q.
+        val all = dao.observeThemeCounts(0, 4000).first().associate { it.theme to it.unsolvedCount }
+        assertEquals(2, all["advantage"])
+        assertEquals(1, all["fork"])
+        assertEquals(1, all["crushing"])
+        val low = dao.observeThemeCounts(1300, 1400).first().associate { it.theme to it.unsolvedCount }
+        assertEquals(mapOf("advantage" to 1, "rookEndgame" to 1, "fork" to 1, "short" to 1), low)
+
+        // The trigger takes a solved puzzle out of every theme it has, at its rating.
+        dao.markPuzzleFlagSolved("0008Q")
+        val afterSolve = dao.observeThemeCounts(0, 4000).first().associate { it.theme to it.unsolvedCount }
+        assertEquals(1, afterSolve["advantage"])
+        assertNull("fork has nothing unsolved left", afterSolve["fork"])
+        // Solving it again changes nothing.
+        dao.markAllSolved(listOf("0008Q"))
+        assertEquals(afterSolve, dao.observeThemeCounts(0, 4000).first().associate { it.theme to it.unsolvedCount })
+
+        dao.bumpCatalogGeneration()
+        assertFalse(dao.themeCountsReady())
     }
 }

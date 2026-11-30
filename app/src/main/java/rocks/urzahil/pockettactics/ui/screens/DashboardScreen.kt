@@ -3,6 +3,7 @@ package rocks.urzahil.pockettactics.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,13 +20,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.TrendingDown
-import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.EmojiEvents
-import androidx.compose.material.icons.filled.LocalFireDepartment
-import androidx.compose.material.icons.outlined.Insights
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -44,23 +40,31 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import rocks.urzahil.pockettactics.R
 import rocks.urzahil.pockettactics.data.DatabaseStats
 import rocks.urzahil.pockettactics.data.EloRatingCalculator
+import rocks.urzahil.pockettactics.data.HistorySummary
+import rocks.urzahil.pockettactics.data.RatingCurve
 import rocks.urzahil.pockettactics.data.RatingHistoryEntity
 import rocks.urzahil.pockettactics.data.ThemeFormatter
 import rocks.urzahil.pockettactics.data.ThemePerformanceStats
 import rocks.urzahil.pockettactics.data.UserPreferences
+import rocks.urzahil.pockettactics.ui.icons.EmojiEvents
+import rocks.urzahil.pockettactics.ui.icons.Insights
+import rocks.urzahil.pockettactics.ui.icons.LocalFireDepartment
+import rocks.urzahil.pockettactics.ui.icons.TrendingDown
+import rocks.urzahil.pockettactics.ui.icons.TrendingUp
 import rocks.urzahil.pockettactics.ui.theme.ErrorCrimson
 import rocks.urzahil.pockettactics.ui.theme.JetBrainsMonoFontFamily
 import rocks.urzahil.pockettactics.ui.theme.SuccessGreen
-import java.text.SimpleDateFormat
+import java.text.DateFormat
 import java.util.Date
-import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
@@ -68,24 +72,20 @@ fun DashboardScreen(
     preferences: UserPreferences,
     stats: DatabaseStats,
     solvedHistoryCount: Int,
-    ratingHistory: List<RatingHistoryEntity>,
+    historySummary: HistorySummary,
+    recentHistory: List<RatingHistoryEntity>,
+    ratingCurve: RatingCurve,
     themePerformance: List<ThemePerformanceStats>,
+    onReplayPuzzle: (puzzleId: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val totalAttempts = ratingHistory.size
-    val cleanSolves = remember(ratingHistory) { ratingHistory.count { it.solvedCleanly } }
-    val accuracyPercent = remember(totalAttempts, cleanSolves) {
-        if (totalAttempts > 0) ((cleanSolves * 100.0) / totalAttempts).roundToInt() else 0
-    }
-    val hardestSolved = remember(ratingHistory) {
-        ratingHistory.filter { it.solvedCleanly }.maxOfOrNull { it.puzzleRating }
-    }
-    val avgSolvedRating = remember(ratingHistory) {
-        val clean = ratingHistory.filter { it.solvedCleanly }
-        if (clean.isEmpty()) null else clean.map { it.puzzleRating }.average().roundToInt()
-    }
+    val totalAttempts = historySummary.attempts
+    val cleanSolves = historySummary.cleanSolves
+    val accuracyPercent = historySummary.accuracyPercent
+    val hardestSolved = historySummary.hardestSolved
+    val avgSolvedRating = historySummary.avgSolvedRating
     val netChange = preferences.userRating - EloRatingCalculator.INITIAL_RATING
-    val recentEntries = remember(ratingHistory) { ratingHistory.takeLast(10).reversed() }
+    val recentEntries = recentHistory
 
     Column(
         modifier = modifier
@@ -210,7 +210,7 @@ fun DashboardScreen(
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
-                                    text = "${stringResource(R.string.peak_rating_label)} ${preferences.peakRating}",
+                                    text = stringResource(R.string.peak_rating_value, preferences.peakRating),
                                     fontFamily = JetBrainsMonoFontFamily,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -233,7 +233,7 @@ fun DashboardScreen(
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
-                                    text = "${preferences.currentStreak} streak",
+                                    text = pluralStringResource(R.plurals.current_streak, preferences.currentStreak, preferences.currentStreak),
                                     fontFamily = JetBrainsMonoFontFamily,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -247,7 +247,7 @@ fun DashboardScreen(
 
         // Rating Over Time Chart Card
         RatingTrajectoryCard(
-            history = ratingHistory,
+            curve = ratingCurve,
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 640.dp)
@@ -377,11 +377,16 @@ fun DashboardScreen(
                         text = stringResource(R.string.recent_activity_title),
                         style = MaterialTheme.typography.titleMedium
                     )
-                    val timeFormat = remember { SimpleDateFormat("dd/MM/yyyy, HH:mm", Locale.UK) }
+                    // The device's own date and time conventions, e.g. "11/29/26, 7:02 PM" in the US.
+                    val locale = LocalConfiguration.current.locales[0]
+                    val timeFormat = remember(locale) {
+                        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, locale)
+                    }
                     recentEntries.forEach { entry ->
                         RecentActivityRow(
                             entry = entry,
-                            formattedTime = timeFormat.format(Date(entry.timestampEpochMs))
+                            formattedTime = timeFormat.format(Date(entry.timestampEpochMs)),
+                            onClick = { onReplayPuzzle(entry.puzzleId) }
                         )
                     }
                 }
@@ -394,7 +399,7 @@ fun DashboardScreen(
 
 @Composable
 private fun RatingTrajectoryCard(
-    history: List<RatingHistoryEntity>,
+    curve: RatingCurve,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -415,9 +420,9 @@ private fun RatingTrajectoryCard(
                     text = stringResource(R.string.rating_over_time_title),
                     style = MaterialTheme.typography.titleMedium
                 )
-                if (history.isNotEmpty()) {
+                if (curve.attempts > 0) {
                     Text(
-                        text = "${history.size} puzzles",
+                        text = pluralStringResource(R.plurals.rating_chart_puzzle_count, curve.attempts, curve.attempts),
                         fontFamily = JetBrainsMonoFontFamily,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -425,7 +430,7 @@ private fun RatingTrajectoryCard(
                 }
             }
 
-            if (history.isEmpty()) {
+            if (curve.points.isEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -450,13 +455,9 @@ private fun RatingTrajectoryCard(
                     )
                 }
             } else {
-                // Build series starting from initial ratingBefore followed by each ratingAfter
-                val points = remember(history) {
-                    val list = ArrayList<Int>(history.size + 1)
-                    list.add(history.first().ratingBefore)
-                    history.forEach { list.add(it.ratingAfter) }
-                    list
-                }
+                // The rating before the first attempt, then after each one, thinned to a few
+                // hundred points at most.
+                val points = curve.points
                 val rawMin = points.minOrNull() ?: 1400
                 val rawMax = points.maxOrNull() ?: 1600
                 val pad = maxOf(25, ((rawMax - rawMin) * 0.2f).roundToInt())
@@ -632,16 +633,22 @@ private fun MetricCard(
 @Composable
 private fun RecentActivityRow(
     entry: RatingHistoryEntity,
-    formattedTime: String
+    formattedTime: String,
+    onClick: () -> Unit
 ) {
     val positive = entry.ratingDelta >= 0
     val deltaColor = if (positive) SuccessGreen else ErrorCrimson
     val deltaText = if (positive) "+${entry.ratingDelta}" else "${entry.ratingDelta}"
 
+    val shape = RoundedCornerShape(14.dp)
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier
+            .clip(shape)
+            .clickable(onClickLabel = stringResource(R.string.cd_replay_puzzle), onClick = onClick)
+            .testTag("recent_puzzle_${entry.id}")
     ) {
         Row(
             modifier = Modifier
@@ -670,7 +677,11 @@ private fun RecentActivityRow(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "${ThemeFormatter.format(entry.primaryTheme)} · Puzzle ${entry.puzzleRating}",
+                    text = stringResource(
+                        R.string.recent_puzzle_title,
+                        ThemeFormatter.format(entry.primaryTheme),
+                        entry.puzzleRating
+                    ),
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface
                 )

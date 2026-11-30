@@ -1,6 +1,7 @@
 package rocks.urzahil.pockettactics.chess
 
 import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
 import rocks.urzahil.pockettactics.R
 
 enum class PieceColor {
@@ -65,6 +66,27 @@ data class Piece(val color: PieceColor, val type: PieceType) {
     }
 
     fun accessibleName(): String = "${color.displayName()} ${type.name.lowercase().replaceFirstChar { it.uppercase() }}"
+
+    /** The piece's spoken name, e.g. "white knight", for screen readers. */
+    @StringRes
+    fun nameRes(): Int = when (color) {
+        PieceColor.WHITE -> when (type) {
+            PieceType.KING -> R.string.piece_white_king
+            PieceType.QUEEN -> R.string.piece_white_queen
+            PieceType.ROOK -> R.string.piece_white_rook
+            PieceType.BISHOP -> R.string.piece_white_bishop
+            PieceType.KNIGHT -> R.string.piece_white_knight
+            PieceType.PAWN -> R.string.piece_white_pawn
+        }
+        PieceColor.BLACK -> when (type) {
+            PieceType.KING -> R.string.piece_black_king
+            PieceType.QUEEN -> R.string.piece_black_queen
+            PieceType.ROOK -> R.string.piece_black_rook
+            PieceType.BISHOP -> R.string.piece_black_bishop
+            PieceType.KNIGHT -> R.string.piece_black_knight
+            PieceType.PAWN -> R.string.piece_black_pawn
+        }
+    }
 }
 
 /**

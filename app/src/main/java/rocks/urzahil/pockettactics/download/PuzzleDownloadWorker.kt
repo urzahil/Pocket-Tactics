@@ -2,7 +2,9 @@ package rocks.urzahil.pockettactics.download
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -14,6 +16,7 @@ import androidx.work.workDataOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import rocks.urzahil.pockettactics.MainActivity
 import rocks.urzahil.pockettactics.PocketTacticsApplication
 import rocks.urzahil.pockettactics.R
 import rocks.urzahil.pockettactics.data.DownloadProgress
@@ -81,7 +84,8 @@ class PuzzleDownloadWorker(
         val cancelIntent = WorkManager.getInstance(context).createCancelPendingIntent(id)
         val percent = progress.fraction?.let { (it * 100).toInt() }
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setSmallIcon(R.drawable.ic_stat_download)
+            .setContentIntent(openLibraryIntent(context))
             .setContentTitle(context.getString(R.string.download_notification_title))
             .setContentText(
                 if (progress.puzzlesImported > 0) {
@@ -105,6 +109,20 @@ class PuzzleDownloadWorker(
         } else {
             ForegroundInfo(NOTIFICATION_ID, notification)
         }
+    }
+
+    /** Opens the app on the Library screen, which shows the download's progress. */
+    private fun openLibraryIntent(context: Context): PendingIntent {
+        // CLEAR_TOP with SINGLE_TOP hands the intent to the running activity, if any.
+        val intent = Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(MainActivity.EXTRA_OPEN_LIBRARY, true)
+        return PendingIntent.getActivity(
+            context,
+            0,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
     }
 
     private fun createChannel(context: Context) {
