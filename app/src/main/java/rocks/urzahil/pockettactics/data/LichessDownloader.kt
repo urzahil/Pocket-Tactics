@@ -162,7 +162,7 @@ class LichessDownloader(
         val themeCounts = ThemeRatingCounter()
         try {
             val importingText = if (isRefresh) {
-                "Refreshing catalog (solved progress preserved)…"
+                "Refreshing puzzles…"
             } else {
                 "Importing puzzles…"
             }
