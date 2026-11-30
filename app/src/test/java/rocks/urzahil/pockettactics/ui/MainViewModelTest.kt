@@ -522,6 +522,113 @@ class MainViewModelTest {
         assertEquals(2, vm.stats.value.totalCount)
     }
 
+    @Test
+    fun `a puzzle opened from the Dashboard is not replaced by a slower load started before it`() =
+        runTest(dispatcher) {
+            val (vm, _) = newViewModel(SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW, SamplePuzzles.FORK_ROW)
+
+            // Only 0000D is rated 1500-1600, so the load could only ever pick it.
+            vm.loadNextPuzzle(overrideMin = 1500, overrideMax = 1600)
+            vm.playPuzzle("0008Q")
+            advanceUntilIdle()
+
+            assertEquals("0008Q", vm.activePuzzle.value!!.puzzle.id)
+            assertFalse(vm.isLoadingPuzzle.value)
+        }
+
+    @Test
+    fun `a newer load wins over an older one and clears the loading flag once`() = runTest(dispatcher) {
+        val (vm, _) = newViewModel(SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW, SamplePuzzles.FORK_ROW)
+
+        vm.loadNextPuzzle(overrideMin = 1500, overrideMax = 1600)
+        vm.loadNextPuzzle(overrideMin = 1300, overrideMax = 1400)
+        assertTrue(vm.isLoadingPuzzle.value)
+        advanceUntilIdle()
+
+        assertEquals("0008Q", vm.activePuzzle.value!!.puzzle.id)
+        assertFalse(vm.isLoadingPuzzle.value)
+    }
+
+    @Test
+    fun `an unplayable puzzle is skipped and never offered again`() = runTest(dispatcher) {
+        // A rank one square short: the FEN does not parse.
+        val broken = SamplePuzzles.ENDGAME_ROW.replaceFirst("0000D,5rk1/1p3ppp/", "BROKEN,5rk1/1p3pp/")
+        val (vm, _) = newViewModel(broken, SamplePuzzles.MATE_ROW)
+
+        assertEquals("00008", vm.activePuzzle.value!!.puzzle.id)
+        repeat(5) {
+            vm.loadNextPuzzle(); advanceUntilIdle()
+            assertEquals("00008", vm.activePuzzle.value!!.puzzle.id)
+        }
+        assertFalse(vm.noMatchingPuzzles.value)
+    }
+
+    @Test
+    fun `a filter that only matches unplayable puzzles shows the empty state instead of retrying forever`() =
+        runTest(dispatcher) {
+            val broken = SamplePuzzles.ENDGAME_ROW.replaceFirst("0000D,5rk1/1p3ppp/", "BROKEN,5rk1/1p3pp/")
+            val badMove = SamplePuzzles.FORK_ROW.replaceFirst(",e7f7 f5e5", ",e7e1 f5e5")
+            val (vm, _) = newViewModel(broken, badMove)
+
+            assertNull(vm.activePuzzle.value)
+            assertTrue(vm.noMatchingPuzzles.value)
+            assertFalse(vm.isLoadingPuzzle.value)
+        }
+
+    @Test
+    fun `a missed puzzle that comes up again is never rated again, even when solved`() = runTest(dispatcher) {
+        val (vm, repository) = newViewModel()
+        vm.play("h2", "g3"); advanceUntilIdle()
+        assertEquals(1, ratedAttempts().size)
+
+        // The only unsolved puzzle, so Next serves it again.
+        vm.loadNextPuzzle(); advanceUntilIdle()
+        val again = vm.activePuzzle.value!!
+        assertEquals("00008", again.puzzle.id)
+        assertTrue("shown as already rated", again.hasRecordedRating)
+        assertEquals(0, again.mistakes)
+
+        vm.play("e6", "e7"); advanceUntilIdle()
+        vm.play("b3", "c1"); advanceUntilIdle()
+        vm.play("h6", "c1"); advanceUntilIdle()
+
+        assertEquals(PuzzlePlayStatus.SOLVED, vm.activePuzzle.value!!.status)
+        assertNull("no rating change for the solve", vm.activePuzzle.value!!.lastRatingDelta)
+        assertEquals(1, ratedAttempts().size)
+        assertEquals(1, repository.statsFlow.first().solvedCount)
+    }
+
+    @Test
+    fun `a revealed puzzle that comes up again is not rated again`() = runTest(dispatcher) {
+        val (vm, _) = newViewModel()
+        vm.revealSolution(); advanceUntilIdle()
+        vm.loadNextPuzzle(); advanceUntilIdle()
+
+        vm.play("h2", "g3"); advanceUntilIdle()
+        vm.revealSolution(); advanceUntilIdle()
+
+        assertEquals(1, ratedAttempts().size)
+    }
+
+    @Test
+    fun `a miss saved before the process died, but never written, is rated on restore`() = runTest(dispatcher) {
+        // As left by a process killed between saving the miss and writing it to the history.
+        val savedState = SavedStateHandle(
+            mapOf("puzzle_id" to "00008", "puzzle_rated" to true, "miss_mistakes" to 2, "miss_hint" to true)
+        )
+        val (vm, _) = newViewModel(savedState = savedState)
+
+        val miss = ratedAttempts().single()
+        assertEquals("00008", miss.puzzleId)
+        assertEquals(2, miss.mistakes)
+        assertTrue(miss.usedHint)
+        assertTrue(vm.activePuzzle.value!!.hasRecordedRating)
+
+        // Restoring again, now that it was written, does not rate it twice.
+        newViewModel(*emptyArray<String>(), savedState = savedState)
+        assertEquals(1, ratedAttempts().size)
+    }
+
     private class FakeDownloadController : DownloadController {
         override val progress = MutableStateFlow(DownloadProgress())
         val calls = mutableListOf<String>()

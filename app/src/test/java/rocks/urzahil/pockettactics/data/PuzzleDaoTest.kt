@@ -86,20 +86,20 @@ class PuzzleDaoTest {
         val last = requireNotNull(range.highest)
         assertEquals(2L, last - first)
 
-        assertEquals("00008", dao.findFirstUnsolvedPuzzle(first, last, 0, 4000, "")?.id)
-        assertEquals("0000D", dao.findFirstUnsolvedPuzzle(first + 1, last, 0, 4000, "")?.id)
-        assertEquals("0000D", dao.findFirstUnsolvedPuzzle(first, last, 0, 4000, "00008")?.id)
-        assertEquals("0008Q", dao.findFirstUnsolvedPuzzle(first, last, 1300, 1400, "")?.id)
-        assertNull(dao.findFirstUnsolvedPuzzle(first, last, 1300, 1400, "0008Q"))
-        assertNull(dao.findFirstUnsolvedPuzzle(first, first + 1, 1300, 1400, ""))
+        assertEquals("00008", dao.findFirstUnsolvedPuzzle(first, last, 0, 4000, listOf(""))?.id)
+        assertEquals("0000D", dao.findFirstUnsolvedPuzzle(first + 1, last, 0, 4000, listOf(""))?.id)
+        assertEquals("0000D", dao.findFirstUnsolvedPuzzle(first, last, 0, 4000, listOf("00008"))?.id)
+        assertEquals("0008Q", dao.findFirstUnsolvedPuzzle(first, last, 1300, 1400, listOf(""))?.id)
+        assertNull(dao.findFirstUnsolvedPuzzle(first, last, 1300, 1400, listOf("0008Q")))
+        assertNull(dao.findFirstUnsolvedPuzzle(first, first + 1, 1300, 1400, listOf("")))
 
-        assertEquals("0008Q", dao.findFirstUnsolvedPuzzleByThemes(first, last, listOf("fork"), 0, 4000, "")?.id)
-        assertEquals("0000D", dao.findFirstUnsolvedPuzzleByThemes(first, last, listOf("short", "pin"), 0, 4000, "")?.id)
-        assertNull(dao.findFirstUnsolvedPuzzleByThemes(first, last, listOf("fork"), 1400, 4000, ""))
+        assertEquals("0008Q", dao.findFirstUnsolvedPuzzleByThemes(first, last, listOf("fork"), 0, 4000, listOf(""))?.id)
+        assertEquals("0000D", dao.findFirstUnsolvedPuzzleByThemes(first, last, listOf("short", "pin"), 0, 4000, listOf(""))?.id)
+        assertNull(dao.findFirstUnsolvedPuzzleByThemes(first, last, listOf("fork"), 1400, 4000, listOf("")))
 
         dao.markPuzzleFlagSolved("0008Q")
-        assertNull(dao.findFirstUnsolvedPuzzleByThemes(first, last, listOf("fork"), 0, 4000, ""))
-        assertNotNull(dao.findFirstUnsolvedPuzzle(first, last, 0, 4000, ""))
+        assertNull(dao.findFirstUnsolvedPuzzleByThemes(first, last, listOf("fork"), 0, 4000, listOf("")))
+        assertNotNull(dao.findFirstUnsolvedPuzzle(first, last, 0, 4000, listOf("")))
     }
 
     @Test
@@ -140,22 +140,22 @@ class PuzzleDaoTest {
         assertEquals(3, dao.countThemeRowsCapped(listOf("advantage", "fork"), 10))
         assertEquals(0, dao.countThemeRowsCapped(listOf("zugzwang"), 10))
 
-        assertEquals("00008", dao.findFirstUnsolvedInSparseRating(first, last, 0, 4000, "")?.id)
-        assertEquals("0000D", dao.findFirstUnsolvedInSparseRating(first + 1, last, 0, 4000, "")?.id)
-        assertEquals("0008Q", dao.findFirstUnsolvedInSparseRating(first, last, 1300, 1400, "")?.id)
-        assertNull(dao.findFirstUnsolvedInSparseRating(first, last, 1300, 1400, "0008Q"))
+        assertEquals("00008", dao.findFirstUnsolvedInSparseRating(first, last, 0, 4000, listOf(""))?.id)
+        assertEquals("0000D", dao.findFirstUnsolvedInSparseRating(first + 1, last, 0, 4000, listOf(""))?.id)
+        assertEquals("0008Q", dao.findFirstUnsolvedInSparseRating(first, last, 1300, 1400, listOf(""))?.id)
+        assertNull(dao.findFirstUnsolvedInSparseRating(first, last, 1300, 1400, listOf("0008Q")))
 
-        assertEquals("0000D", dao.findFirstUnsolvedInSparseRatingByThemes(first, last, listOf("short"), 0, 4000, "")?.id)
-        assertNull(dao.findFirstUnsolvedInSparseRatingByThemes(first, last, listOf("fork"), 1400, 4000, ""))
+        assertEquals("0000D", dao.findFirstUnsolvedInSparseRatingByThemes(first, last, listOf("short"), 0, 4000, listOf(""))?.id)
+        assertNull(dao.findFirstUnsolvedInSparseRatingByThemes(first, last, listOf("fork"), 1400, 4000, listOf("")))
 
-        assertEquals("0000D", dao.findFirstUnsolvedWithRareThemes(first, last, listOf("advantage", "fork"), 0, 4000, "")?.id)
-        assertEquals("0008Q", dao.findFirstUnsolvedWithRareThemes(first + 2, last, listOf("advantage"), 0, 4000, "")?.id)
-        assertEquals("0008Q", dao.findFirstUnsolvedWithRareThemes(first, last, listOf("advantage"), 0, 4000, "0000D")?.id)
-        assertNull(dao.findFirstUnsolvedWithRareThemes(first, last, listOf("advantage"), 1600, 4000, ""))
+        assertEquals("0000D", dao.findFirstUnsolvedWithRareThemes(first, last, listOf("advantage", "fork"), 0, 4000, listOf(""))?.id)
+        assertEquals("0008Q", dao.findFirstUnsolvedWithRareThemes(first + 2, last, listOf("advantage"), 0, 4000, listOf(""))?.id)
+        assertEquals("0008Q", dao.findFirstUnsolvedWithRareThemes(first, last, listOf("advantage"), 0, 4000, listOf("0000D"))?.id)
+        assertNull(dao.findFirstUnsolvedWithRareThemes(first, last, listOf("advantage"), 1600, 4000, listOf("")))
 
         dao.markPuzzleFlagSolved("0008Q")
-        assertNull(dao.findFirstUnsolvedWithRareThemes(first, last, listOf("fork"), 0, 4000, ""))
-        assertNull(dao.findFirstUnsolvedInSparseRating(first, last, 1300, 1400, ""))
+        assertNull(dao.findFirstUnsolvedWithRareThemes(first, last, listOf("fork"), 0, 4000, listOf("")))
+        assertNull(dao.findFirstUnsolvedInSparseRating(first, last, 1300, 1400, listOf("")))
     }
 
     @Test
@@ -185,5 +185,39 @@ class PuzzleDaoTest {
 
         dao.bumpCatalogGeneration()
         assertFalse(dao.themeCountsReady())
+    }
+
+    @Test
+    fun `a puzzle solved while theme counts are rebuilt is not left counted as unsolved`() = runTest {
+        insert(1L, SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW, SamplePuzzles.FORK_ROW)
+        // Solves 00008 right after the scan has counted it as unsolved.
+        var solvedDuringScan = false
+        val racing = object : PuzzleDao by dao {
+            override suspend fun unsolvedRatingThemesAfter(afterRowId: Long, limit: Int): List<RatingThemesRow> =
+                dao.unsolvedRatingThemesAfter(afterRowId, limit).also {
+                    if (!solvedDuringScan) {
+                        solvedDuringScan = true
+                        dao.markPuzzleFlagSolved("00008")
+                    }
+                }
+        }
+
+        ThemeCountsBuilder(racing).rebuild()
+
+        assertTrue(dao.themeCountsReady())
+        val counts = dao.observeThemeCounts(0, 4000).first().associate { it.theme to it.unsolvedCount }
+        assertNull("crushing is only on 00008", counts["crushing"])
+        assertEquals(2, counts["advantage"])
+    }
+
+    @Test
+    fun `theme counts are swapped in only if no puzzle was solved since they were corrected`() = runTest {
+        insert(1L, SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW)
+        val generation = dao.catalogGeneration()
+
+        assertFalse(dao.replaceThemeCountsIfSolvedCount(emptyList(), generation, solvedCount = 1))
+        assertFalse(dao.themeCountsReady())
+        assertTrue(dao.replaceThemeCountsIfSolvedCount(emptyList(), generation, solvedCount = 0))
+        assertTrue(dao.themeCountsReady())
     }
 }

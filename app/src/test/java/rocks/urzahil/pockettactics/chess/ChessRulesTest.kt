@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class ChessRulesTest {
@@ -103,5 +104,64 @@ class ChessRulesTest {
         assertTrue(ChessEngine.isCapture(board, enPassant))
         assertFalse(ChessEngine.isCapture(board, push))
         assertEquals("exd6", san("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2", "e5d6"))
+    }
+
+    @Test
+    fun `SAN names the full square when neither file nor rank tells the pieces apart`() {
+        // Queens on e1, h1 and h4 can all reach e4.
+        val fen = "1k6/8/8/8/7Q/8/8/K3Q2Q w - - 0 1"
+        assertEquals("Qh1e4", san(fen, "h1e4"))
+        assertEquals("Q4e4", san(fen, "h4e4"))
+        assertEquals("Qee4", san(fen, "e1e4"))
+    }
+
+    @Test
+    fun `SAN for underpromotion and capturing promotion with check`() {
+        assertEquals("b8=N+", san("8/1P6/k7/8/8/8/8/4K3 w - - 0 1", "b7b8n"))
+        assertEquals("bxc8=Q+", san("2r1k3/1P6/8/8/8/8/8/4K3 w - - 0 1", "b7c8q"))
+    }
+
+    @Test
+    fun `capturing a rook on its home square removes that castling right`() {
+        val board = ChessEngine.parseFen("r3k2r/8/8/8/8/8/8/R3K2B w Qkq - 0 1")
+        val after = ChessEngine.applyMove(board, ChessMove(sq("h1"), sq("a8")))
+        assertEquals("Qk", after.castlingRights.toFen())
+    }
+
+    @Test
+    fun `in double check only the king can move`() {
+        // The knight on d3 and the rook on h1 both check; Rxh1 is impossible past the king.
+        val board = ChessEngine.parseFen("4k3/8/8/8/8/3n4/8/R3K2r w Q - 0 1")
+        assertEquals(setOf("e1d2", "e1e2"), ChessEngine.legalMoves(board).map { it.toUci() }.toSet())
+    }
+
+    @Test
+    fun `rejects malformed or impossible FENs`() {
+        val bad = listOf(
+            "4k3/9/8/8/8/8/8/4K3 w - - 0 1" to "a rank wider than the board",
+            "4k3/ppppppppp/8/8/8/8/8/4K3 w - - 0 1" to "nine pieces on a rank",
+            "4k3/7/8/8/8/8/8/4K3 w - - 0 1" to "a rank short of a square",
+            "4k3/44/8/8/8/8/8/4K3 w - - 0 1" to "two empty counts in a row",
+            "8/8/8/8/8/8/8/4K3 w - - 0 1" to "no black king",
+            "4k3/8/8/8/8/8/8/3KK3 w - - 0 1" to "two white kings",
+            "P3k3/8/8/8/8/8/8/4K3 w - - 0 1" to "a pawn on the last rank",
+            "4k3/8/8/8/8/8/8/4K3 x - - 0 1" to "an unknown side to move",
+            "4k3/8/8/8/8/8/8/4K3 w KX - 0 1" to "unknown castling letters",
+            "4k3/8/8/8/8/8/8/4K3 w kK - 0 1" to "castling letters out of order",
+            "4k3/8/8/3pP3/8/8/8/4K3 w - d3 0 1" to "an en passant square on the wrong rank",
+            "4k3/8/8/8/8/8/8/4K3 w - - -1 1" to "a negative half-move clock",
+            "4k3/8/8/8/8/8/8/4K3 w - - 0 0" to "move number zero",
+            "4k3/8/8/8/8/8/8/4K3 w - - 0" to "one move counter without the other",
+            "4k3/8/8/8/8/8/8/4R1K1 w - - 0 1" to "the side not to move in check"
+        )
+        for ((fen, why) in bad) {
+            try {
+                ChessEngine.parseFen(fen)
+                fail("accepted $why: $fen")
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+        // The move counters may be left out.
+        assertEquals(1, ChessEngine.parseFen("4k3/8/8/8/8/8/8/4K3 b - -").fullMoveNumber)
     }
 }

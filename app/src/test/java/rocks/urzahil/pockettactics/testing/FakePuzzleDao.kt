@@ -92,19 +92,21 @@ class FakePuzzleDao : PuzzleDao {
     override suspend fun hasAnyPuzzle(): Boolean = puzzles.isNotEmpty()
 
     override suspend fun countPuzzles(): Int = puzzles.size
+    override suspend fun countSolved(): Int = puzzles.values.count { it.isSolved }
+    override suspend fun solvedRatingThemes(): List<RatingThemesRow> = unused()
     override fun observeSolvedCount(): Flow<Int> = unused()
     override fun observeRatingExtremes(): Flow<RatingExtremes> = unused()
     override fun observeThemeCounts(minRating: Int, maxRating: Int): Flow<List<ThemeCount>> = unused()
     override fun observeMatchingUnsolvedCount(minRating: Int, maxRating: Int): Flow<Int> = unused()
     override fun observeMatchingUnsolvedCountByThemes(themes: List<String>, minRating: Int, maxRating: Int): Flow<Int> = unused()
     override suspend fun getRowIdRange(): RowIdRange = unused()
-    override suspend fun findFirstUnsolvedPuzzle(fromRowId: Long, toRowId: Long, minRating: Int, maxRating: Int, excludeId: String): PuzzleEntity? = unused()
-    override suspend fun findFirstUnsolvedPuzzleByThemes(fromRowId: Long, toRowId: Long, themes: List<String>, minRating: Int, maxRating: Int, excludeId: String): PuzzleEntity? = unused()
+    override suspend fun findFirstUnsolvedPuzzle(fromRowId: Long, toRowId: Long, minRating: Int, maxRating: Int, excludeIds: List<String>): PuzzleEntity? = unused()
+    override suspend fun findFirstUnsolvedPuzzleByThemes(fromRowId: Long, toRowId: Long, themes: List<String>, minRating: Int, maxRating: Int, excludeIds: List<String>): PuzzleEntity? = unused()
     override suspend fun countUnsolvedInRatingCapped(minRating: Int, maxRating: Int, cap: Int): Int = unused()
     override suspend fun countThemeRowsCapped(themes: List<String>, cap: Int): Int = unused()
-    override suspend fun findFirstUnsolvedInSparseRating(fromRowId: Long, toRowId: Long, minRating: Int, maxRating: Int, excludeId: String): PuzzleEntity? = unused()
-    override suspend fun findFirstUnsolvedInSparseRatingByThemes(fromRowId: Long, toRowId: Long, themes: List<String>, minRating: Int, maxRating: Int, excludeId: String): PuzzleEntity? = unused()
-    override suspend fun findFirstUnsolvedWithRareThemes(fromRowId: Long, toRowId: Long, themes: List<String>, minRating: Int, maxRating: Int, excludeId: String): PuzzleEntity? = unused()
+    override suspend fun findFirstUnsolvedInSparseRating(fromRowId: Long, toRowId: Long, minRating: Int, maxRating: Int, excludeIds: List<String>): PuzzleEntity? = unused()
+    override suspend fun findFirstUnsolvedInSparseRatingByThemes(fromRowId: Long, toRowId: Long, themes: List<String>, minRating: Int, maxRating: Int, excludeIds: List<String>): PuzzleEntity? = unused()
+    override suspend fun findFirstUnsolvedWithRareThemes(fromRowId: Long, toRowId: Long, themes: List<String>, minRating: Int, maxRating: Int, excludeIds: List<String>): PuzzleEntity? = unused()
     override suspend fun getPuzzleById(puzzleId: String): PuzzleEntity? = puzzles[puzzleId]
     override fun observeThemeCountsReady(): Flow<Boolean> = unused()
     override suspend fun unsolvedRatingThemesAfter(afterRowId: Long, limit: Int): List<RatingThemesRow> = unused()

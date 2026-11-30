@@ -22,9 +22,18 @@ object ChessEngine {
     private val diagonalDirs = arrayOf(-1 to -1, -1 to 1, 1 to -1, 1 to 1)
     private val orthogonalDirs = arrayOf(-1 to 0, 1 to 0, 0 to -1, 0 to 1)
 
+    private val castlingFen = Regex("-|K?Q?k?q?")
+    private val counterFen = Regex("\\d{1,4}")
+
+    /**
+     * Parses [fen], rejecting anything that is not a legal position description with
+     * [IllegalArgumentException]: wrong rank widths, a missing or extra king, pawns on the first or
+     * last rank, the side not to move in check, or malformed castling, en passant or move counters.
+     * The two move counters may be left out.
+     */
     fun parseFen(fen: String): BoardState {
         val parts = fen.trim().split(Regex("\\s+"))
-        require(parts.size >= 4) { "Invalid FEN: $fen" }
+        require(parts.size == 4 || parts.size == 6) { "Invalid FEN: $fen" }
 
         val board = MutableList<Piece?>(64) { null }
         val ranks = parts[0].split('/')
@@ -33,28 +42,53 @@ object ChessEngine {
         for (fenRankIdx in 0 until 8) {
             val rank = 7 - fenRankIdx
             var file = 0
+            var lastWasDigit = false
             for (ch in ranks[fenRankIdx]) {
-                if (ch.isDigit()) {
+                if (ch in '1'..'8') {
+                    require(!lastWasDigit) { "Consecutive empty-square counts in $fen" }
                     file += ch.digitToInt()
+                    lastWasDigit = true
                 } else {
                     val type = PieceType.fromFenChar(ch)
                         ?: throw IllegalArgumentException("Unknown FEN piece '$ch' in $fen")
+                    require(file < 8) { "Rank ${rank + 1} is wider than the board in $fen" }
+                    require(type != PieceType.PAWN || rank in 1..6) { "Pawn on rank ${rank + 1} in $fen" }
                     val color = if (ch.isUpperCase()) PieceColor.WHITE else PieceColor.BLACK
-                    if (file in 0..7) {
-                        board[rank * 8 + file] = Piece(color, type)
-                    }
+                    board[rank * 8 + file] = Piece(color, type)
                     file++
+                    lastWasDigit = false
                 }
             }
+            require(file == 8) { "Rank ${rank + 1} does not cover 8 files in $fen" }
+        }
+        for (color in PieceColor.entries) {
+            require(board.count { it == Piece(color, PieceType.KING) } == 1) { "Need exactly one $color king in $fen" }
         }
 
-        val activeColor = if (parts[1] == "b") PieceColor.BLACK else PieceColor.WHITE
+        val activeColor = when (parts[1]) {
+            "w" -> PieceColor.WHITE
+            "b" -> PieceColor.BLACK
+            else -> throw IllegalArgumentException("Invalid side to move in $fen")
+        }
+        require(castlingFen.matches(parts[2]) && parts[2].isNotEmpty()) { "Invalid castling rights in $fen" }
         val castling = CastlingRights.fromFen(parts[2])
-        val enPassant = if (parts[3] == "-") null else Square.fromAlgebraic(parts[3])
-        val halfMove = parts.getOrNull(4)?.toIntOrNull() ?: 0
-        val fullMove = parts.getOrNull(5)?.toIntOrNull() ?: 1
 
-        return BoardState(
+        val enPassant = if (parts[3] == "-") {
+            null
+        } else {
+            val square = Square.fromAlgebraic(parts[3])
+            // Behind a pawn that just moved two squares: rank 6 when White moves, 3 when Black does.
+            val expectedRank = if (activeColor == PieceColor.WHITE) 5 else 2
+            require(square != null && square.rank == expectedRank) { "Invalid en passant square in $fen" }
+            square
+        }
+        val counters = parts.drop(4)
+        require(counters.all { counterFen.matches(it) }) { "Invalid move counters in $fen" }
+        val halfMove = counters.getOrNull(0)?.toInt() ?: 0
+        val fullMove = counters.getOrNull(1)?.toInt() ?: 1
+        require(fullMove >= 1) { "Invalid full move number in $fen" }
+
+        val state = BoardState(
             pieces = board,
             activeColor = activeColor,
             castlingRights = castling,
@@ -62,6 +96,8 @@ object ChessEngine {
             halfMoveClock = halfMove,
             fullMoveNumber = fullMove
         )
+        require(!isKingInCheck(state, activeColor.opposite())) { "The side not to move is in check in $fen" }
+        return state
     }
 
     fun isSquareAttackedBy(state: BoardState, target: Square, attacker: PieceColor): Boolean {

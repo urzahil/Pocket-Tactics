@@ -23,7 +23,7 @@ An offline chess tactics trainer for Android. Pocket Tactics downloads the open 
   - The slider spans the lowest to the highest puzzle rating in your library, rounded out to steps of 50 (350–3350 for the current Lichess archive), and follows it after every download or refresh.
   - A handle at either end means "no limit" on that side, so **All**, **<1200** and **2200+** keep including the easiest and hardest puzzles whatever a refresh brings. A range you narrowed yourself is kept.
 - **Rating and stats**
-  - An Elo-style puzzle rating (starts at 1500, K = 32). A puzzle counts as a win only if you solve it with no mistakes and no hint. As on Lichess, the first mistake or hint (or revealing the solution) rates it as a loss right away, so closing the app cannot dodge it.
+  - An Elo-style puzzle rating (starts at 1500, K = 32). A puzzle counts as a win only if you solve it with no mistakes and no hint. As on Lichess, the first mistake or hint (or revealing the solution) rates it as a loss right away, so closing the app cannot dodge it. Each puzzle is rated once: a puzzle you missed can come up again, but playing it again is unrated.
   - A rating-over-time chart, peak rating, current and best streak, accuracy per theme, and a list of recent puzzles; tap one to play it again (unrated).
 - **Solved puzzles stay solved.** Solves and rating history live in their own small database (`user_progress.db`), apart from the catalog. Refreshing the catalog never brings back puzzles you've already solved, and the progress database is included in Android's cloud backup (the multi-gigabyte catalog is not, and is downloaded again after a restore).
 - **Monthly refresh reminder.** Once the local catalog is more than 30 days old, the app suggests a refresh.
@@ -67,6 +67,12 @@ The build uses Gradle 9.9.3, Android Gradle Plugin 9.5.3, Kotlin 2.4.21 and KSP 
 
 ```bash
 ./gradlew testDebugUnitTest lintDebug
+```
+
+The puzzle-selection benchmark is skipped unless asked for; the variable sets the size of the synthetic catalog it builds:
+
+```bash
+PUZZLE_SELECTION_BENCHMARK=300000 ./gradlew testDebugUnitTest --tests '*PuzzleSelectionBenchmark*'
 ```
 
 ```bash

@@ -2,6 +2,7 @@ package rocks.urzahil.pockettactics
 
 import android.app.Application
 import android.os.Build
+import android.util.Log
 import android.os.storage.StorageManager
 import rocks.urzahil.pockettactics.data.AppDatabase
 import rocks.urzahil.pockettactics.data.LichessDownloader
@@ -44,7 +45,8 @@ class PocketTacticsApplication : Application() {
                 archiveDir = File(noBackupFilesDir, "archive"),
                 freeSpace = ::allocatableBytes,
                 compactLog = database::checkpointWal,
-                catalogBytes = { catalogFile.length() + File(catalogFile.path + "-wal").length() }
+                catalogBytes = { catalogFile.length() + File(catalogFile.path + "-wal").length() },
+                log = { Log.i("PuzzleImport", it) }
             )
         )
     }
