@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.random.Random
 
 class PuzzleRepository(
@@ -49,8 +51,23 @@ class PuzzleRepository(
         .map { RatingBounds.fromCatalog(it.lowest, it.highest) }
         .distinctUntilChanged()
 
+    /** Whether the catalog holds any puzzle; answers at once, unlike counting them. */
+    val hasCatalogFlow: Flow<Boolean> = puzzleDao.observeHasAnyPuzzle().distinctUntilChanged()
+
+    val hasUnsolvedFlow: Flow<Boolean> = puzzleDao.observeHasUnsolved().distinctUntilChanged()
+
+    /** Whether [observeThemeCounts] is current; while not, [ensureThemeCounts] brings it up to date. */
+    val themeCountsReadyFlow: Flow<Boolean> = puzzleDao.observeThemeCountsReady().distinctUntilChanged()
+
     fun observeThemeCounts(minRating: Int, maxRating: Int): Flow<List<ThemeCount>> =
         puzzleDao.observeThemeCounts(minRating, maxRating)
+
+    private val themeCountsMutex = Mutex()
+
+    /** Rebuilds the per-theme counts if no complete import wrote them for the current catalog. */
+    suspend fun ensureThemeCounts() = themeCountsMutex.withLock {
+        if (!puzzleDao.themeCountsReady()) ThemeCountsBuilder(puzzleDao).rebuild()
+    }
 
     fun observeMatchingUnsolvedCount(
         themes: Set<String>,

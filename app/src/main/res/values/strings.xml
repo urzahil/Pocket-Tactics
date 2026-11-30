@@ -54,6 +54,7 @@
     <string name="rating_preset_my_level">My level ±%1$d</string>
     <string name="rating_preset_my_level_range">My level · %1$d – %2$d</string>
     <string name="themes_none_in_range">No themes available in this rating range</string>
+    <string name="themes_counting">Counting puzzles per theme… (once, after an update or an interrupted download)</string>
     <plurals name="topics_matching_count">
         <item quantity="one">%1$,d unsolved puzzle matches</item>
         <item quantity="other">%1$,d unsolved puzzles match</item>

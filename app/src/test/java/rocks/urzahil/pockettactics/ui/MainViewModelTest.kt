@@ -371,6 +371,28 @@ class MainViewModelTest {
     }
 
     @Test
+    fun `the catalog is known at once, and theme counts not yet built are built in the background`() =
+        runTest(dispatcher) {
+            val (vm, _) = newViewModel(SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW, SamplePuzzles.FORK_ROW)
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.themeCounts.collect {} }
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.themeCountsLoading.collect {} }
+            advanceUntilIdle()
+
+            assertEquals(true, vm.hasCatalog.value)
+            assertFalse(vm.themeCountsLoading.value)
+            val counts = vm.themeCounts.value.associate { it.theme to it.unsolvedCount }
+            assertEquals(1, counts["fork"])
+            assertEquals(1, counts["crushing"])
+        }
+
+    @Test
+    fun `an empty catalog is reported as empty, not as unknown`() = runTest(dispatcher) {
+        val (vm, _) = newViewModel(*emptyArray<String>())
+        assertEquals(false, vm.hasCatalog.value)
+        assertNull(vm.activePuzzle.value)
+    }
+
+    @Test
     fun `history navigation stays within the played moves`() = runTest(dispatcher) {
         val (vm, _) = newViewModel()
 
@@ -454,6 +476,8 @@ class MainViewModelTest {
     @Test
     fun `catalog counts are re-read every few seconds while the archive is imported`() = runTest(dispatcher) {
         val (vm, _) = newViewModel()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.stats.collect {} }
+        advanceUntilIdle()
         assertEquals(1, vm.stats.value.totalCount)
 
         downloads.progress.value = DownloadProgress(isRunning = true, isImporting = true)

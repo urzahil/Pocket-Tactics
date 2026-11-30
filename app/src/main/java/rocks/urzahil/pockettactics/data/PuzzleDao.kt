@@ -12,6 +12,13 @@ interface PuzzleDao {
 
     companion object {
         const val MAX_IDS_PER_STATEMENT = 500
+
+        const val KEY_CATALOG_GENERATION = "catalog_generation"
+        const val KEY_THEME_COUNTS_FOR = "theme_counts_for"
+
+        private const val THEME_COUNTS_READY =
+            "SELECT COALESCE((SELECT value FROM catalog_meta WHERE `key` = '$KEY_THEME_COUNTS_FOR'), -1) = " +
+                "COALESCE((SELECT value FROM catalog_meta WHERE `key` = '$KEY_CATALOG_GENERATION'), 0)"
     }
 
     /** Reads the whole table, so call it only when the catalog's size may have changed. */
@@ -29,17 +36,62 @@ interface PuzzleDao {
     )
     fun observeRatingExtremes(): Flow<RatingExtremes>
 
+    /**
+     * Unsolved puzzles per theme in the rating range, from the precomputed theme_rating_counts.
+     * Only meaningful while [observeThemeCountsReady] is true.
+     */
     @Query(
         """
-        SELECT pt.theme AS theme, COUNT(*) AS unsolvedCount
-        FROM puzzle_themes pt
-        INNER JOIN puzzles p ON p.id = pt.puzzleId
-        WHERE p.isSolved = 0 AND p.rating BETWEEN :minRating AND :maxRating
-        GROUP BY pt.theme
+        SELECT theme, SUM(unsolved) AS unsolvedCount
+        FROM theme_rating_counts
+        WHERE rating BETWEEN :minRating AND :maxRating
+        GROUP BY theme
+        HAVING unsolvedCount > 0
         ORDER BY unsolvedCount DESC
         """
     )
     fun observeThemeCounts(minRating: Int, maxRating: Int): Flow<List<ThemeCount>>
+
+    /** Whether theme_rating_counts was built for the catalog as it is now. */
+    @Query(THEME_COUNTS_READY)
+    fun observeThemeCountsReady(): Flow<Boolean>
+
+    @Query(THEME_COUNTS_READY)
+    suspend fun themeCountsReady(): Boolean
+
+    /** Bumped when an import starts changing the catalog; the theme counts are stale until rebuilt. */
+    @Query(
+        "INSERT OR REPLACE INTO catalog_meta (`key`, value) VALUES ('$KEY_CATALOG_GENERATION', " +
+            "COALESCE((SELECT value FROM catalog_meta WHERE `key` = '$KEY_CATALOG_GENERATION'), 0) + 1)"
+    )
+    suspend fun bumpCatalogGeneration()
+
+    @Query("SELECT COALESCE((SELECT value FROM catalog_meta WHERE `key` = '$KEY_CATALOG_GENERATION'), 0)")
+    suspend fun catalogGeneration(): Long
+
+    /** Unsolved puzzles after [afterRowId] in rowid order; the unary + keeps it a rowid walk. */
+    @Query(
+        "SELECT rowid AS rowId, rating, themes FROM puzzles " +
+            "WHERE rowid > :afterRowId AND +isSolved = 0 ORDER BY rowid LIMIT :limit"
+    )
+    suspend fun unsolvedRatingThemesAfter(afterRowId: Long, limit: Int): List<RatingThemesRow>
+
+    @Query("DELETE FROM theme_rating_counts")
+    suspend fun clearThemeCounts()
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertThemeCounts(counts: List<ThemeRatingCountEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCatalogMeta(entry: CatalogMetaEntity)
+
+    /** Swaps in theme counts built for catalog generation [builtFor]. */
+    @Transaction
+    suspend fun replaceThemeCounts(counts: List<ThemeRatingCountEntity>, builtFor: Long) {
+        clearThemeCounts()
+        insertThemeCounts(counts)
+        insertCatalogMeta(CatalogMetaEntity(KEY_THEME_COUNTS_FOR, builtFor))
+    }
 
     @Query(
         """
@@ -227,6 +279,13 @@ interface PuzzleDao {
 
     @Query("SELECT EXISTS (SELECT 1 FROM puzzles)")
     suspend fun hasAnyPuzzle(): Boolean
+
+    /** Cheap, unlike counting: reads one index entry. */
+    @Query("SELECT EXISTS (SELECT 1 FROM puzzles)")
+    fun observeHasAnyPuzzle(): Flow<Boolean>
+
+    @Query("SELECT EXISTS (SELECT 1 FROM puzzles WHERE isSolved = 0)")
+    fun observeHasUnsolved(): Flow<Boolean>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPuzzles(puzzles: List<PuzzleEntity>)

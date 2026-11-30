@@ -72,6 +72,29 @@ data class PuzzleThemeEntity(
 )
 
 /**
+ * How many unsolved puzzles have [theme] at exactly [rating]. Summing a rating range of this small
+ * table (a few hundred thousand rows) gives the Topics screen's per-theme counts in milliseconds,
+ * where joining every puzzle's themes took minutes on a phone. An import writes it; a trigger
+ * (see [AppDatabase]) takes each puzzle out as it is solved.
+ */
+@Entity(tableName = "theme_rating_counts", primaryKeys = ["theme", "rating"])
+data class ThemeRatingCountEntity(
+    val theme: String,
+    val rating: Int,
+    val unsolved: Int
+)
+
+/** Small key/value facts about the catalog, such as which import the theme counts belong to. */
+@Entity(tableName = "catalog_meta")
+data class CatalogMetaEntity(
+    @PrimaryKey val key: String,
+    val value: Long
+)
+
+/** One puzzle's rating and themes, read in rowid pages to rebuild [ThemeRatingCountEntity]. */
+data class RatingThemesRow(val rowId: Long, val rating: Int, val themes: String)
+
+/**
  * Separate persistent solved ledger so refreshing the Lichess puzzle catalog
  * never re-exposes previously solved puzzles. Lives in [ProgressDatabase].
  */

@@ -159,6 +159,7 @@ class LichessDownloader(
 
         var importedCount = 0
         var completed = false
+        val themeCounts = ThemeRatingCounter()
         try {
             val importingText = if (isRefresh) {
                 "Refreshing catalog (solved progress preserved)…"
@@ -166,7 +167,7 @@ class LichessDownloader(
                 "Importing puzzles…"
             }
             try {
-                importedCount = importArchive(totalBytes, importId) { count, bytesRead ->
+                importedCount = importArchive(totalBytes, importId, themeCounts) { count, bytesRead ->
                     onProgress(
                         DownloadProgress(
                             isRunning = true,
@@ -203,6 +204,8 @@ class LichessDownloader(
                     )
                 )
                 puzzleDao.pruneCatalogToImport(importId)
+                // The catalog now holds exactly this import's rows, which the tally covers.
+                puzzleDao.replaceThemeCounts(themeCounts.toEntities(), puzzleDao.catalogGeneration())
             }
             deleteArchive()
             completed = true
@@ -395,13 +398,14 @@ class LichessDownloader(
     private suspend fun importArchive(
         totalBytes: Long,
         importId: Long,
+        themeCounts: ThemeRatingCounter,
         onProgress: suspend (importedSoFar: Int, bytesRead: Long) -> Unit
     ): Int {
         val counting = CountingInputStream(BufferedInputStream(FileInputStream(archiveFile), 128 * 1024))
         var lastEmitMs = 0L
         var imported = 0
         onProgress(0, 0L)
-        importStream(counting, importId) { count ->
+        importStream(counting, importId, themeCounts) { count ->
             imported = count
             val now = clock()
             if (now - lastEmitMs >= PROGRESS_INTERVAL_MS) {
@@ -417,6 +421,7 @@ class LichessDownloader(
     private suspend fun importStream(
         compressed: InputStream,
         importId: Long,
+        themeCounts: ThemeRatingCounter,
         onBatchStored: suspend (importedSoFar: Int) -> Unit
     ) {
         var importedCount = 0
@@ -425,6 +430,9 @@ class LichessDownloader(
         // Puzzle ids are unique in the archive, so rows written into an empty catalog have no
         // older themes to remove.
         val replaceThemes = puzzleDao.hasAnyPuzzle()
+        // The precomputed theme counts go stale with the first batch; a complete import rewrites
+        // them, and otherwise the app rebuilds them (ThemeCountsBuilder).
+        puzzleDao.bumpCatalogGeneration()
 
         suspend fun flush() {
             if (puzzleBatch.isEmpty()) return
@@ -435,6 +443,7 @@ class LichessDownloader(
                 puzzleBatch.map { if (it.id in solved) it.copy(isSolved = true) else it }
             }
             puzzleDao.insertBatchWithThemes(puzzles, themeBatch.toList(), replaceThemes)
+            puzzles.forEach { if (!it.isSolved) themeCounts.add(it.themeList(), it.rating) }
             importedCount += puzzleBatch.size
             puzzleBatch.clear()
             themeBatch.clear()

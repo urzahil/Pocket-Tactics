@@ -1,13 +1,16 @@
 package rocks.urzahil.pockettactics.testing
 
 import kotlinx.coroutines.flow.Flow
+import rocks.urzahil.pockettactics.data.CatalogMetaEntity
 import rocks.urzahil.pockettactics.data.PuzzleDao
 import rocks.urzahil.pockettactics.data.PuzzleEntity
 import rocks.urzahil.pockettactics.data.PuzzleThemeEntity
 import rocks.urzahil.pockettactics.data.RatingExtremes
+import rocks.urzahil.pockettactics.data.RatingThemesRow
 import rocks.urzahil.pockettactics.data.RowIdRange
 import rocks.urzahil.pockettactics.data.SolvedLedger
 import rocks.urzahil.pockettactics.data.ThemeCount
+import rocks.urzahil.pockettactics.data.ThemeRatingCountEntity
 
 /**
  * In-memory [PuzzleDao] covering the import paths, for plain JVM tests. zstd-jni's native code
@@ -23,6 +26,28 @@ class FakePuzzleDao : PuzzleDao {
 
     /** Thrown by the next batch insert, e.g. to simulate a full disk. */
     var failNextInsert: Exception? = null
+
+    val themeCounts = mutableListOf<ThemeRatingCountEntity>()
+    val meta = mutableMapOf<String, Long>()
+
+    override suspend fun bumpCatalogGeneration() {
+        meta[PuzzleDao.KEY_CATALOG_GENERATION] = catalogGeneration() + 1
+    }
+
+    override suspend fun catalogGeneration(): Long = meta[PuzzleDao.KEY_CATALOG_GENERATION] ?: 0L
+
+    override suspend fun themeCountsReady(): Boolean =
+        (meta[PuzzleDao.KEY_THEME_COUNTS_FOR] ?: -1L) == catalogGeneration()
+
+    override suspend fun clearThemeCounts() = themeCounts.clear()
+
+    override suspend fun insertThemeCounts(counts: List<ThemeRatingCountEntity>) {
+        themeCounts += counts
+    }
+
+    override suspend fun insertCatalogMeta(entry: CatalogMetaEntity) {
+        meta[entry.key] = entry.value
+    }
 
     override suspend fun insertPuzzles(puzzles: List<PuzzleEntity>) {
         puzzles.forEach { this.puzzles[it.id] = it }
@@ -81,6 +106,10 @@ class FakePuzzleDao : PuzzleDao {
     override suspend fun findFirstUnsolvedInSparseRatingByThemes(fromRowId: Long, toRowId: Long, themes: List<String>, minRating: Int, maxRating: Int, excludeId: String): PuzzleEntity? = unused()
     override suspend fun findFirstUnsolvedWithRareThemes(fromRowId: Long, toRowId: Long, themes: List<String>, minRating: Int, maxRating: Int, excludeId: String): PuzzleEntity? = unused()
     override suspend fun getPuzzleById(puzzleId: String): PuzzleEntity? = puzzles[puzzleId]
+    override fun observeThemeCountsReady(): Flow<Boolean> = unused()
+    override suspend fun unsolvedRatingThemesAfter(afterRowId: Long, limit: Int): List<RatingThemesRow> = unused()
+    override fun observeHasAnyPuzzle(): Flow<Boolean> = unused()
+    override fun observeHasUnsolved(): Flow<Boolean> = unused()
 
     private fun unused(): Nothing = throw UnsupportedOperationException("not needed by the import tests")
 }

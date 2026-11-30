@@ -97,6 +97,8 @@ import rocks.urzahil.pockettactics.ui.theme.WarningAmber
 @Composable
 fun PuzzlePlayScreen(
     stats: DatabaseStats,
+    /** Whether the catalog holds puzzles, or null until that is known. */
+    hasCatalog: Boolean?,
     preferences: UserPreferences,
     activePuzzle: ActivePuzzleState?,
     isLoadingPuzzle: Boolean,
@@ -122,7 +124,15 @@ fun PuzzlePlayScreen(
     onOpenLibrary: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    if (stats.totalCount == 0) {
+    if (hasCatalog == null) {
+        // Not known yet: neither the onboarding nor a puzzle, for the moment it takes to check.
+        Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+        }
+        return
+    }
+
+    if (!hasCatalog) {
         EmptyDatabaseOnboarding(
             downloadProgress = downloadProgress,
             onStartDownload = { onStartDownload(false) },

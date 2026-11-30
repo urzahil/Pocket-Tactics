@@ -147,6 +147,10 @@ class LichessDownloaderTest {
         assertEquals("PocketTactics-Android/1.0", server.takeRequest().getHeader("User-Agent"))
         assertTrue("the archive is deleted after the import", archiveDir.listFiles().isNullOrEmpty())
         assertEquals("the write-ahead log is compacted once", 1, logCompactions)
+        runBlocking { assertTrue("the theme counts are current", dao.themeCountsReady()) }
+        val forkCounts = dao.themeCounts.filter { it.theme == "fork" }
+        assertEquals(listOf(ThemeRatingCountEntity("fork", 1320, 1)), forkCounts)
+        assertEquals(1, dao.themeCounts.single { it.theme == "short" && it.rating == 1501 }.unsolved)
     }
 
     @Test
@@ -272,6 +276,7 @@ class LichessDownloaderTest {
         }
         assertFalse("the finished archive is kept for the next start", archiveDir.listFiles().isNullOrEmpty())
         val requestsBefore = server.requestCount
+        runBlocking { assertFalse("a stopped import leaves the theme counts stale", dao.themeCountsReady()) }
 
         freeBytes = LichessDownloader.SPACE_MARGIN_BYTES - 1
         val error = assertDownloadFails(isRefresh = false)
@@ -314,6 +319,7 @@ class LichessDownloaderTest {
 
         assertTrue(dao.puzzles.getValue("0008Q").isSolved)
         assertFalse(dao.puzzles.getValue("00008").isSolved)
+        assertTrue("solved puzzles count towards no theme", dao.themeCounts.none { it.theme == "fork" })
     }
 
     @Test

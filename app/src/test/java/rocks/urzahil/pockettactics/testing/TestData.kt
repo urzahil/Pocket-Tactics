@@ -47,7 +47,9 @@ object SamplePuzzles {
 
 fun inMemoryDatabase(queryContext: CoroutineContext? = null): AppDatabase {
     val context = ApplicationProvider.getApplicationContext<Context>()
-    val builder = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries()
+    val builder = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+        .allowMainThreadQueries()
+        .addCallback(AppDatabase.openCallback)
     if (queryContext != null) builder.setQueryCoroutineContext(queryContext)
     return builder.build()
 }

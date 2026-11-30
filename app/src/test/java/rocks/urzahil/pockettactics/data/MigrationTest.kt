@@ -67,6 +67,7 @@ class MigrationTest {
                     "'endgame', '', '', 1)"
             )
             it.execSQL("INSERT INTO puzzle_themes (puzzleId, theme) VALUES ('0000D', 'endgame')")
+            if (version >= 5) return@use // the progress lives in its own database from here on
             it.execSQL(
                 "INSERT INTO solved_puzzles (puzzleId, solvedAtEpochMs, mistakes, usedHint, rating) " +
                     "VALUES ('0000D', 7, 0, 0, 1501)"
@@ -149,6 +150,20 @@ class MigrationTest {
     fun `migrates version 4 to the current version and moves the progress out`() {
         createVersion(4)
         assertDataKept(openMigrated())
+    }
+
+    @Test
+    fun `migrates version 5 to the current version with theme counts still to build`() = runBlocking {
+        createVersion(5)
+        val db = openMigrated()
+        val dao = db.puzzleDao()
+
+        assertEquals(1, dao.countPuzzles())
+        assertFalse(dao.themeCountsReady())
+        ThemeCountsBuilder(dao).rebuild()
+        assertTrue(dao.themeCountsReady())
+        // The sample row is marked solved, so it counts towards no theme.
+        assertEquals(emptyList<ThemeCount>(), dao.observeThemeCounts(0, 4000).first())
     }
 
     @Test

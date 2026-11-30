@@ -90,6 +90,7 @@ class MainActivity : ComponentActivity() {
 fun PocketTacticsApp(viewModel: MainViewModel = viewModel(factory = MainViewModel.Factory)) {
     val destination by viewModel.selectedDestination.collectAsStateWithLifecycle()
     val stats by viewModel.stats.collectAsStateWithLifecycle()
+    val hasCatalog by viewModel.hasCatalog.collectAsStateWithLifecycle()
     val solvedHistoryCount by viewModel.solvedHistoryCount.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val activePuzzle by viewModel.activePuzzle.collectAsStateWithLifecycle()
@@ -165,6 +166,7 @@ fun PocketTacticsApp(viewModel: MainViewModel = viewModel(factory = MainViewMode
                     AppDestination.PLAY -> {
                         PuzzlePlayScreen(
                             stats = stats,
+                            hasCatalog = hasCatalog,
                             preferences = preferences,
                             activePuzzle = activePuzzle,
                             isLoadingPuzzle = isLoadingPuzzle,
@@ -198,11 +200,13 @@ fun PocketTacticsApp(viewModel: MainViewModel = viewModel(factory = MainViewMode
                         val themeCounts by viewModel.themeCounts.collectAsStateWithLifecycle()
                         val draftMatchingCount by viewModel.draftMatchingCount.collectAsStateWithLifecycle()
                         val ratingBounds by viewModel.ratingBounds.collectAsStateWithLifecycle()
+                        val themeCountsLoading by viewModel.themeCountsLoading.collectAsStateWithLifecycle()
                         FilterCatalogScreen(
                             preferences = preferences,
                             ratingBounds = ratingBounds,
                             themeCounts = themeCounts,
                             matchingUnsolvedCount = draftMatchingCount,
+                            themeCountsLoading = themeCountsLoading,
                             onDraftChanged = viewModel::updateDraftFilter,
                             onUpdateFilters = viewModel::applyFilters,
                             modifier = Modifier.weight(1f)

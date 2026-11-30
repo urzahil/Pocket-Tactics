@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -89,6 +90,8 @@ fun FilterCatalogScreen(
     ratingBounds: RatingBounds,
     themeCounts: List<ThemeCount>,
     matchingUnsolvedCount: Int,
+    /** The per-theme counts are being rebuilt (once after an update, or after a stopped download). */
+    themeCountsLoading: Boolean = false,
     onDraftChanged: (minRating: Int, maxRating: Int, themes: Set<String>) -> Unit,
     onUpdateFilters: (minRating: Int, maxRating: Int, themes: Set<String>, jumpToPlay: Boolean, matchMyRating: Boolean) -> Unit,
     modifier: Modifier = Modifier
@@ -323,7 +326,24 @@ fun FilterCatalogScreen(
                 }
 
                 val chips = themeChips(themeCounts, selectedThemes)
-                if (chips.isEmpty()) {
+                if (themeCountsLoading) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("theme_counts_loading"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = stringResource(R.string.themes_counting),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                // While counting, the row above says what is happening.
+                if (chips.isEmpty() && !themeCountsLoading) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -343,7 +363,7 @@ fun FilterCatalogScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                } else {
+                } else if (chips.isNotEmpty()) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)

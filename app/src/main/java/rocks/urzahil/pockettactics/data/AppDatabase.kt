@@ -14,9 +14,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 @Database(
     entities = [
         PuzzleEntity::class,
-        PuzzleThemeEntity::class
+        PuzzleThemeEntity::class,
+        ThemeRatingCountEntity::class,
+        CatalogMetaEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -140,8 +142,34 @@ abstract class AppDatabase : RoomDatabase() {
 
         private const val MOVE_BATCH_SIZE = 500
 
+        /** Adds the precomputed theme counts. They start out stale, so the app builds them once. */
+        internal val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `theme_rating_counts` (`theme` TEXT NOT NULL, " +
+                        "`rating` INTEGER NOT NULL, `unsolved` INTEGER NOT NULL, PRIMARY KEY(`theme`, `rating`))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `catalog_meta` (`key` TEXT NOT NULL, `value` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`key`))"
+                )
+            }
+        }
+
         internal fun allMigrations(progressDao: () -> ProgressDao): Array<Migration> =
-            arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, migration4To5(progressDao))
+            arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, migration4To5(progressDao), MIGRATION_5_6)
+
+        /**
+         * Keeps theme_rating_counts current as puzzles are solved, in the same statement as the
+         * isSolved flag. Imports replace rows instead of updating them, which this does not see;
+         * they rewrite the counts themselves.
+         */
+        private const val CREATE_SOLVE_TRIGGER =
+            "CREATE TRIGGER IF NOT EXISTS `theme_counts_on_solve` AFTER UPDATE OF `isSolved` ON `puzzles` " +
+                "WHEN OLD.`isSolved` = 0 AND NEW.`isSolved` = 1 BEGIN " +
+                "UPDATE `theme_rating_counts` SET `unsolved` = `unsolved` - 1 " +
+                "WHERE `rating` = NEW.`rating` AND `theme` IN " +
+                "(SELECT `theme` FROM `puzzle_themes` WHERE `puzzleId` = NEW.`id`); END"
 
         /**
          * Largest size the write-ahead log is cut back to after a checkpoint. An import writes
@@ -149,9 +177,11 @@ abstract class AppDatabase : RoomDatabase() {
          */
         private const val WAL_SIZE_LIMIT_BYTES = 64L * 1024 * 1024
 
-        private val limitWalSize = object : RoomDatabase.Callback() {
+        /** Bounds the write-ahead log and installs the trigger that keeps theme counts current. */
+        internal val openCallback = object : RoomDatabase.Callback() {
             override fun onOpen(db: SupportSQLiteDatabase) {
                 db.query("PRAGMA journal_size_limit = $WAL_SIZE_LIMIT_BYTES").close()
+                db.execSQL(CREATE_SOLVE_TRIGGER)
             }
         }
 
@@ -170,7 +200,7 @@ abstract class AppDatabase : RoomDatabase() {
                     FILE_NAME
                 )
                     .addMigrations(*allMigrations(progressDao))
-                    .addCallback(limitWalSize)
+                    .addCallback(openCallback)
                     .fallbackToDestructiveMigration(dropAllTables = false)
                     .build()
                     .also { INSTANCE = it }
