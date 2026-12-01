@@ -36,7 +36,7 @@ class CatalogUpdateCheckTest {
     ): PuzzleRepository {
         val progressDao = object : ProgressDao by FakeProgressDaoStub() {}
         return PuzzleRepository(
-            puzzleDao = dao,
+            catalogDb = CatalogDatabase.fixed(dao),
             progressDao = progressDao,
             preferencesStore = prefs,
             downloader = object : CatalogDownloader {
@@ -89,6 +89,10 @@ class CatalogUpdateCheckTest {
         assertFalse(repository.checkForCatalogUpdate(force = true, nowEpochMs = day2 + 120_000L))
         assertEquals(3, checker.calls)
         assertTrue(prefs.preferencesFlow.first().hasRemoteCatalogUpdate())
+
+        // A failed forced check still starts the cooldown, so offline Library visits don't retry.
+        assertFalse(repository.checkForCatalogUpdate(force = true, nowEpochMs = day2 + 130_000L))
+        assertEquals(3, checker.calls)
     }
 
     private open class FakeProgressDaoStub : ProgressDao {
@@ -99,7 +103,6 @@ class CatalogUpdateCheckTest {
         override fun insertMovedSolvedRecords(records: List<SolvedPuzzleEntity>) = unused()
         override fun insertMovedRatingHistory(entries: List<RatingHistoryEntity>) = unused()
         override fun observeSolvedCount() = kotlinx.coroutines.flow.emptyFlow<Int>()
-        override suspend fun solvedAmong(puzzleIds: List<String>): List<String> = unused()
         override suspend fun allSolvedIds(): List<String> = unused()
         override fun observeHistorySummary() = kotlinx.coroutines.flow.emptyFlow<HistorySummary>()
         override fun observeRecentHistory(limit: Int) = kotlinx.coroutines.flow.emptyFlow<List<RatingHistoryEntity>>()

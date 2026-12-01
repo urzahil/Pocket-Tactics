@@ -35,25 +35,6 @@ class PuzzleRepository(
     private val random: Random = Random.Default,
     private val sparseMatchCap: Int = SPARSE_MATCH_CAP
 ) {
-    /** Convenience constructor for unit tests operating on a fixed [PuzzleDao]. */
-    constructor(
-        puzzleDao: PuzzleDao,
-        progressDao: ProgressDao,
-        preferencesStore: PreferencesStore,
-        downloader: CatalogDownloader,
-        updateChecker: CatalogUpdateChecker? = null,
-        random: Random = Random.Default,
-        sparseMatchCap: Int = SPARSE_MATCH_CAP
-    ) : this(
-        catalogDb = CatalogDatabase.fixed(puzzleDao),
-        progressDao = progressDao,
-        preferencesStore = preferencesStore,
-        downloader = downloader,
-        updateChecker = updateChecker,
-        random = random,
-        sparseMatchCap = sparseMatchCap
-    )
-
     private fun <T> withDaoFlow(block: (PuzzleDao) -> Flow<T>): Flow<T> =
         catalogDb.daoFlow.flatMapLatest { dao -> if (dao == null) emptyFlow() else block(dao) }
 
@@ -131,8 +112,10 @@ class PuzzleRepository(
             ) {
                 return@withLock false
             }
-            val manifest = checker.fetchLatestManifest() ?: return@withLock false
+            // Counts failed attempts too, so going offline doesn't turn every Library visit into
+            // another request that waits out the connect timeout.
             if (force) lastForcedCheckAtMs = nowEpochMs
+            val manifest = checker.fetchLatestManifest() ?: return@withLock false
             preferencesStore.recordRemoteCatalogCheck(
                 remoteSha256 = manifest.sha256,
                 remoteBuiltAtEpochMs = manifest.builtAtEpochMs,

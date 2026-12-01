@@ -75,10 +75,15 @@ data class UserPreferences(
      * Whether the app should suggest refreshing the puzzle database:
      * - Once GitHub has been checked, rely on whether a newer catalog is actually published.
      * - Before any successful check (e.g. strictly offline), fall back to the 30-day reminder.
+     * - If the latest published catalog is itself old (or its build time unknown), the monthly
+     *   build has stalled, so the 30-day reminder applies again rather than never reminding.
      */
     fun shouldSuggestRefresh(nowEpochMs: Long = System.currentTimeMillis()): Boolean {
-        if (remoteCatalogSha256.isNotEmpty()) return hasRemoteCatalogUpdate()
-        return isRefreshDue(nowEpochMs)
+        if (remoteCatalogSha256.isEmpty()) return isRefreshDue(nowEpochMs)
+        if (hasRemoteCatalogUpdate()) return true
+        val remoteIsStale = remoteCatalogBuiltAtEpochMs <= 0L ||
+            nowEpochMs - remoteCatalogBuiltAtEpochMs >= REMOTE_CATALOG_STALE_AFTER_MS
+        return remoteIsStale && isRefreshDue(nowEpochMs)
     }
 
     /** Whether enough time has passed to run a silent background check against GitHub Releases. */
@@ -96,6 +101,8 @@ data class UserPreferences(
         const val ONE_DAY_MS = 24L * 60L * 60L * 1000L
         const val REFRESH_INTERVAL_MS = 30L * ONE_DAY_MS
         const val UPDATE_CHECK_INTERVAL_MS = ONE_DAY_MS
+        /** A published catalog this old means the monthly rebuild has stopped publishing. */
+        const val REMOTE_CATALOG_STALE_AFTER_MS = 45L * ONE_DAY_MS
     }
 }
 

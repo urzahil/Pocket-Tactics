@@ -63,7 +63,7 @@ class LichessDownloaderTest {
     private class StorageFull : RuntimeException("database or disk is full")
 
     private fun downloader() = LichessDownloader(
-        puzzleDao = dao,
+        catalogDb = CatalogDatabase.fixed(dao),
         solvedLedger = ledger,
         archiveDir = archiveDir,
         archiveUrl = server.url("/lichess_db_puzzle.csv.zst").toString(),

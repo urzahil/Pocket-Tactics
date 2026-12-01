@@ -29,6 +29,7 @@ import org.robolectric.RobolectricTestRunner
 import rocks.urzahil.pockettactics.chess.PieceColor
 import rocks.urzahil.pockettactics.chess.Square
 import rocks.urzahil.pockettactics.data.AppDatabase
+import rocks.urzahil.pockettactics.data.CatalogDatabase
 import rocks.urzahil.pockettactics.data.DownloadProgress
 import rocks.urzahil.pockettactics.data.EloRatingCalculator
 import rocks.urzahil.pockettactics.data.LichessDownloader
@@ -83,11 +84,11 @@ class MainViewModelTest {
         if (rows.isNotEmpty()) SamplePuzzles.insert(dao, 0L, *rows)
         val progressDao = progressDb.progressDao()
         val repository = PuzzleRepository(
-            puzzleDao = dao,
+            catalogDb = CatalogDatabase.fixed(dao),
             progressDao = progressDao,
             preferencesStore = PreferencesStore(InMemoryPreferencesDataStore()),
             downloader = LichessDownloader(
-                dao,
+                CatalogDatabase.fixed(dao),
                 SolvedLedger.of(progressDao),
                 archiveDir = createTempDirectory("archive").toFile()
             )
@@ -213,11 +214,11 @@ class MainViewModelTest {
         // A new ViewModel over the same database and saved state, as after the process died.
         val restored = MainViewModel(
             PuzzleRepository(
-                puzzleDao = db.puzzleDao(),
+                catalogDb = CatalogDatabase.fixed(db.puzzleDao()),
                 progressDao = progressDb.progressDao(),
                 preferencesStore = PreferencesStore(InMemoryPreferencesDataStore()),
                 downloader = LichessDownloader(
-                    db.puzzleDao(),
+                    CatalogDatabase.fixed(db.puzzleDao()),
                     SolvedLedger.of(progressDb.progressDao()),
                     archiveDir = createTempDirectory("archive").toFile()
                 )

@@ -38,11 +38,11 @@ class PuzzleRatingTest {
     private suspend fun repository(): PuzzleRepository {
         SamplePuzzles.insert(dao, 0L, SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW, SamplePuzzles.FORK_ROW)
         return PuzzleRepository(
-            puzzleDao = dao,
+            catalogDb = CatalogDatabase.fixed(dao),
             progressDao = progressDao,
             preferencesStore = preferences,
             downloader = LichessDownloader(
-                dao,
+                CatalogDatabase.fixed(dao),
                 SolvedLedger.of(progressDao),
                 archiveDir = createTempDirectory("archive").toFile()
             )
@@ -118,11 +118,11 @@ class PuzzleRatingTest {
         }
         val store = PreferencesStore(legacyStore)
         val legacyRepo = PuzzleRepository(
-            puzzleDao = dao,
+            catalogDb = CatalogDatabase.fixed(dao),
             progressDao = progressDao,
             preferencesStore = store,
             downloader = LichessDownloader(
-                dao,
+                CatalogDatabase.fixed(dao),
                 SolvedLedger.of(progressDao),
                 archiveDir = createTempDirectory("archive").toFile()
             )

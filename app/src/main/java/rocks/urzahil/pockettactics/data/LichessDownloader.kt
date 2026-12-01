@@ -48,16 +48,10 @@ data class DownloadProgress(
 
 /** The solved puzzles, as recorded in the user's progress database. */
 interface SolvedLedger {
-    /** Which of [puzzleIds] are solved; called with at most [PuzzleDao.MAX_IDS_PER_STATEMENT] ids. */
-    suspend fun solvedAmong(puzzleIds: List<String>): Set<String>
-
     suspend fun allSolvedIds(): List<String>
 
     companion object {
         fun of(dao: ProgressDao): SolvedLedger = object : SolvedLedger {
-            override suspend fun solvedAmong(puzzleIds: List<String>): Set<String> =
-                dao.solvedAmong(puzzleIds).toSet()
-
             override suspend fun allSolvedIds(): List<String> = dao.allSolvedIds()
         }
     }
@@ -93,35 +87,6 @@ class LichessDownloader(
     /** Receives a summary of each completed import, to check the storage estimates against. */
     private val log: (String) -> Unit = {}
 ) : CatalogDownloader {
-
-    /** Convenience constructor for unit tests with a fixed [PuzzleDao]. */
-    constructor(
-        puzzleDao: PuzzleDao,
-        solvedLedger: SolvedLedger,
-        archiveDir: File,
-        okHttpClient: OkHttpClient = defaultClient(),
-        archiveUrl: String = LICHESS_PUZZLE_DB_URL,
-        clock: () -> Long = System::currentTimeMillis,
-        retryDelayMs: (attempt: Int) -> Long = { attempt -> minOf(2_000L shl (attempt - 1), 30_000L) },
-        freeSpace: (File) -> Long = { it.usableSpace },
-        compactLog: () -> Unit = {},
-        catalogBytes: () -> Long = { 0L },
-        isStorageFull: (Throwable) -> Boolean = { it is SQLiteFullException },
-        log: (String) -> Unit = {}
-    ) : this(
-        catalogDb = CatalogDatabase.fixed(puzzleDao),
-        solvedLedger = solvedLedger,
-        archiveDir = archiveDir,
-        okHttpClient = okHttpClient,
-        archiveUrl = archiveUrl,
-        clock = clock,
-        retryDelayMs = retryDelayMs,
-        freeSpace = freeSpace,
-        compactLog = compactLog,
-        catalogBytes = catalogBytes,
-        isStorageFull = isStorageFull,
-        log = log
-    )
 
     companion object {
         const val LICHESS_PUZZLE_DB_URL = "https://database.lichess.org/lichess_db_puzzle.csv.zst"

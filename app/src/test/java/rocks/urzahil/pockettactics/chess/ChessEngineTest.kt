@@ -1,6 +1,7 @@
 package rocks.urzahil.pockettactics.chess
 
 import rocks.urzahil.pockettactics.data.LichessCsvParser
+import rocks.urzahil.pockettactics.data.ThemeBitEncoder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -14,7 +15,7 @@ class ChessEngineTest {
     fun `walkthrough real Lichess puzzle 00008 verifies POV and all moves`() {
         val csvLine =
             "00008,r6k/pp2r2p/4Rp1Q/3p4/8/1N1P2R1/PqP2bPP/7K b - - 0 24,f2g3 e6e7 b2b1 b3c1 b1c1 h6c1,1877,76,95,7211,crushing hangingPiece long middlegame,https://lichess.org/787zsVup/black#48,"
-        val parsed = LichessCsvParser.parseLine(csvLine)
+        val parsed = LichessCsvParser.parseLine(csvLine, themeEncoder = ThemeBitEncoder.withKnownThemes())
         assertNotNull(parsed)
         val puzzle = parsed!!
 

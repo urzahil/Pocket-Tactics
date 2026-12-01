@@ -53,11 +53,11 @@ class PuzzleRepositoryTest(private val sparseMatchCap: Int) {
             }
         }
         return PuzzleRepository(
-            puzzleDao = dao,
+            catalogDb = CatalogDatabase.fixed(dao),
             progressDao = progressDao,
             preferencesStore = PreferencesStore(InMemoryPreferencesDataStore()),
             downloader = LichessDownloader(
-                dao,
+                CatalogDatabase.fixed(dao),
                 SolvedLedger.of(progressDao),
                 archiveDir = createTempDirectory("archive").toFile()
             ),
