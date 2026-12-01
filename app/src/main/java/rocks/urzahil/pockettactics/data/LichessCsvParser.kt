@@ -25,7 +25,7 @@ object LichessCsvParser {
     fun parseLine(
         line: String,
         importId: Long = 0L,
-        themeEncoder: ThemeBitEncoder = ThemeBitEncoder.withKnownThemes()
+        themeEncoder: ThemeBitEncoder
     ): PuzzleEntity? {
         if (line.isBlank() || line.startsWith("PuzzleId,")) return null
 
@@ -89,7 +89,7 @@ object LichessCsvParser {
             dedupedThemes = ""
             mask = ThemeBits.Mask()
         } else {
-            val unique = parseUniqueThemes(themesRaw)
+            val unique = ThemeBits.distinctThemes(themesRaw)
             dedupedThemes = unique.joinToString(" ")
             mask = themeEncoder.encode(unique)
         }
@@ -106,22 +106,6 @@ object LichessCsvParser {
             themeMaskLo = mask.lo,
             themeMaskHi = mask.hi
         )
-    }
-
-    private fun parseUniqueThemes(raw: String): List<String> {
-        val result = ArrayList<String>(6)
-        var start = 0
-        val len = raw.length
-        while (start < len) {
-            while (start < len && raw[start] == ' ') start++
-            if (start >= len) break
-            var end = raw.indexOf(' ', start)
-            if (end < 0) end = len
-            val token = raw.substring(start, end)
-            if (token !in result) result.add(token)
-            start = end + 1
-        }
-        return result
     }
 
     private fun splitCsvLine(line: String): List<String> {

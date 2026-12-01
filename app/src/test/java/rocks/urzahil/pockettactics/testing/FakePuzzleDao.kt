@@ -140,8 +140,5 @@ class FakePuzzleDao : PuzzleDao {
 class FakeSolvedLedger : SolvedLedger {
     val solved = linkedSetOf<String>()
 
-    override suspend fun solvedAmong(puzzleIds: List<String>): Set<String> =
-        puzzleIds.filterTo(mutableSetOf()) { it in solved }
-
     override suspend fun allSolvedIds(): List<String> = solved.toList()
 }

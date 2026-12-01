@@ -78,10 +78,6 @@ interface ProgressDao {
     @Query("SELECT COUNT(*) FROM solved_puzzles")
     fun observeSolvedCount(): Flow<Int>
 
-    /** Which of [puzzleIds] are in the solved ledger. Keep the list under 999 ids. */
-    @Query("SELECT puzzleId FROM solved_puzzles WHERE puzzleId IN (:puzzleIds)")
-    suspend fun solvedAmong(puzzleIds: List<String>): List<String>
-
     @Query("SELECT puzzleId FROM solved_puzzles")
     suspend fun allSolvedIds(): List<String>
 

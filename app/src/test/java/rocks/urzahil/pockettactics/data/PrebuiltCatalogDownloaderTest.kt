@@ -39,6 +39,8 @@ class PrebuiltCatalogDownloaderTest {
     private var replacedFileBytes: ByteArray? = null
     private var installedSha256 = ""
     private var lastInstalledManifest: PrebuiltCatalogManifest? = null
+    private var schemaHash: String? = null
+    private var deletedOldFirst: Boolean? = null
 
     private val script = ArrayDeque<(RecordedRequest) -> MockResponse>()
     private var rawDbBytes = "SQLite format 3\u0000fake-catalog-payload".repeat(256).toByteArray()
@@ -51,10 +53,14 @@ class PrebuiltCatalogDownloaderTest {
 
         override suspend fun <T> withDao(block: suspend (PuzzleDao) -> T): T = block(dao)
 
+        override suspend fun schemaIdentityHash(): String? = schemaHash
+
         override suspend fun replaceDatabaseFile(
+            deleteOldFirst: Boolean,
             writeInto: suspend (tempDbFile: File) -> Unit,
             onReopened: suspend (PuzzleDao) -> Unit
         ) {
+            deletedOldFirst = deleteOldFirst
             val out = tmp.newFile("swapped.db")
             writeInto(out)
             replacedFileBytes = out.readBytes()
@@ -90,6 +96,7 @@ class PrebuiltCatalogDownloaderTest {
     private fun publishPrebuilt(
         schemaVersion: Int = AppDatabase.SCHEMA_VERSION,
         shaOverride: String? = null,
+        identityHash: String = "abc123",
         puzzleCount: Int = 6_100_000,
         builtAtEpochMs: Long = 1_750_000_000_000L
     ) {
@@ -100,7 +107,7 @@ class PrebuiltCatalogDownloaderTest {
         manifestJson = """
             {
               "schemaVersion": $schemaVersion,
-              "identityHash": "abc123",
+              "identityHash": "$identityHash",
               "assetName": "pocket_tactics_v7.db.zst",
               "sha256": "$sha",
               "compressedBytes": ${compressedDbBytes.size},
@@ -151,6 +158,7 @@ class PrebuiltCatalogDownloaderTest {
 
         assertEquals(6_100_000, count)
         assertArrayEquals(rawDbBytes, replacedFileBytes)
+        assertEquals("room for both copies keeps the old catalog until the new one is ready", false, deletedOldFirst)
         assertTrue("solved ledger was replayed after swap", dao.puzzles.getValue("0000D").isSolved)
         assertTrue("compressed archive deleted after swap", archiveDir.listFiles().isNullOrEmpty())
         assertTrue(progress.any { it.isImporting })
@@ -258,6 +266,96 @@ class PrebuiltCatalogDownloaderTest {
         freeBytes = compressedDbBytes.size.toLong() + PrebuiltCatalogDownloader.SPACE_MARGIN_BYTES + 1024L
 
         val count = downloader().downloadFullDatabase(isRefresh = true) {}
+
+        assertEquals(6_100_000, count)
+        assertArrayEquals(rawDbBytes, replacedFileBytes)
+        assertEquals("no room for two copies deletes the old catalog first", true, deletedOldFirst)
+    }
+
+    private fun fallbackCounting(onFallback: () -> Unit) = object : CatalogDownloader {
+        override suspend fun downloadFullDatabase(
+            isRefresh: Boolean,
+            onProgress: suspend (DownloadProgress) -> Unit
+        ): Int {
+            onFallback()
+            return 7
+        }
+    }
+
+    @Test
+    fun `catalog built from a different schema identity is never downloaded`() = runBlocking {
+        schemaHash = "the-apps-own-hash"
+        publishPrebuilt(identityHash = "some-other-hash")
+        var fallbackCalls = 0
+
+        val imported = FallbackCatalogDownloader(downloader(), fallbackCounting { fallbackCalls++ })
+            .downloadFullDatabase(isRefresh = false) {}
+
+        assertEquals(7, imported)
+        assertEquals(1, fallbackCalls)
+        assertEquals("only the manifest was fetched", 1, server.requestCount)
+        assertEquals(null, downloader().fetchLatestManifest())
+
+        schemaHash = "some-other-hash"
+        assertEquals(sha256(compressedDbBytes), downloader().fetchLatestManifest()?.sha256)
+    }
+
+    @Test
+    fun `release republished during download restarts with the new manifest instead of falling back`() = runBlocking {
+        // The manifest read first points at an asset that a newer build has since replaced.
+        val staleManifest = manifestJson.replace(sha256(compressedDbBytes), "1".repeat(64))
+        manifestJson = manifestJson.replace("pocket_tactics_v7.db.zst", "pocket_tactics_v7-next.db.zst")
+        script += { MockResponse().setBody(staleManifest) }
+        script += { MockResponse().setResponseCode(404) }
+        var fallbackCalls = 0
+
+        val count = FallbackCatalogDownloader(downloader(), fallbackCounting { fallbackCalls++ })
+            .downloadFullDatabase(isRefresh = false) {}
+
+        assertEquals(6_100_000, count)
+        assertEquals(0, fallbackCalls)
+        assertArrayEquals(rawDbBytes, replacedFileBytes)
+        server.takeRequest() // stale manifest
+        assertTrue(server.takeRequest().path!!.endsWith("pocket_tactics_v7.db.zst"))
+        assertTrue(server.takeRequest().path!!.endsWith(".json"))
+        assertTrue(server.takeRequest().path!!.endsWith("pocket_tactics_v7-next.db.zst"))
+    }
+
+    @Test
+    fun `interrupted download keeps the partial archive and does not fall back to CSV`() = runBlocking {
+        val half = compressedDbBytes.size / 2
+        script += { MockResponse().setBody(manifestJson) }
+        script += {
+            MockResponse()
+                .setHeader("ETag", etag)
+                .setBody(Buffer().write(compressedDbBytes.copyOfRange(0, half)))
+                .setHeader("Content-Length", compressedDbBytes.size)
+                .setSocketPolicy(SocketPolicy.DISCONNECT_AT_END)
+        }
+        // Every later attempt (OkHttp may retry each once itself) fails to connect.
+        repeat(4 * PrebuiltCatalogDownloader.MAX_FAILED_ATTEMPTS) {
+            script += { MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST) }
+        }
+        var fallbackCalls = 0
+
+        try {
+            FallbackCatalogDownloader(downloader(), fallbackCounting { fallbackCalls++ })
+                .downloadFullDatabase(isRefresh = false) {}
+            fail("expected the interrupted download to fail")
+        } catch (e: PrebuiltUnavailableException) {
+            fail("a flaky connection must not trigger the CSV fallback: $e")
+        } catch (e: java.io.IOException) {
+            assertTrue(e.message!!.contains("interrupted"))
+        }
+        assertEquals(0, fallbackCalls)
+        assertEquals("partial archive kept for resuming", half.toLong(), archiveDir.listFiles()!!.filter { it.name.endsWith(".part") }.single().length())
+    }
+
+    @Test
+    fun `manifest missing for a moment while it is republished is fetched again`() = runBlocking {
+        script += { MockResponse().setResponseCode(404) }
+
+        val count = downloader().downloadFullDatabase(isRefresh = false) {}
 
         assertEquals(6_100_000, count)
         assertArrayEquals(rawDbBytes, replacedFileBytes)

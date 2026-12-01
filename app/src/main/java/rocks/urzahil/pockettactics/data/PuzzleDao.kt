@@ -201,8 +201,8 @@ interface PuzzleDao {
         """
         INSERT OR IGNORE INTO rare_puzzle_themes (themeId, puzzleRowId)
         SELECT :bitIndex, rowid FROM puzzles
-        WHERE (:bitIndex < 62 AND (themeMaskLo & (1 << :bitIndex)) != 0)
-           OR (:bitIndex >= 62 AND (themeMaskHi & (1 << (:bitIndex - 62))) != 0)
+        WHERE (:bitIndex < ${ThemeBits.LO_BITS} AND (themeMaskLo & (1 << :bitIndex)) != 0)
+           OR (:bitIndex >= ${ThemeBits.LO_BITS} AND (themeMaskHi & (1 << (:bitIndex - ${ThemeBits.LO_BITS}))) != 0)
         """
     )
     suspend fun populateRareTheme(bitIndex: Int)

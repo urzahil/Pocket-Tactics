@@ -1,7 +1,6 @@
 package rocks.urzahil.pockettactics.data
 
 import com.github.luben.zstd.ZstdInputStream
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -26,10 +25,16 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Thrown when the prebuilt catalog cannot be used (e.g. release not published yet, schema mismatch,
- * GitHub unreachable, or checksum failure), signalling [FallbackCatalogDownloader] to fall back
- * to importing the Lichess CSV directly.
+ * GitHub unreachable, or a checksum that still fails after re-reading the manifest), signalling
+ * [FallbackCatalogDownloader] to fall back to importing the Lichess CSV directly.
+ *
+ * A download interrupted by a flaky connection is not this: it fails with a plain [IOException]
+ * and keeps the partial archive, so retrying resumes it instead of starting the slow CSV import.
  */
 class PrebuiltUnavailableException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+/** The release no longer matches the manifest that was read (e.g. it was republished meanwhile). */
+private class ReleaseChangedException(message: String) : IOException(message)
 
 /** Thrown when the device lacks enough free storage; retrying via CSV fallback will not help. */
 class InsufficientStorageException(message: String, cause: Throwable? = null) : IOException(message, cause)
@@ -84,9 +89,9 @@ class FallbackCatalogDownloader(
  * its SHA-256 digest, and streams decompression directly into `pocket_tactics.db` via
  * [CatalogDatabase.replaceDatabaseFile] — cutting initial setup from ~10 minutes to ~15–30 seconds.
  *
- * Existing catalogs stay playable during the network download; during the ~10-second unpack, the
- * old database files are deleted before streaming decompression so refreshes need no space for two
- * uncompressed copies. Previously solved puzzles from [solvedLedger] are replayed immediately after
+ * Existing catalogs stay playable during the network download, and also during the unpack when
+ * there is room for two uncompressed copies; only on a device without that room is the old catalog
+ * deleted first. Previously solved puzzles from [solvedLedger] are replayed immediately after
  * reopening, which triggers `theme_counts_on_solve` so `theme_rating_counts` stays exact.
  */
 class PrebuiltCatalogDownloader(
@@ -117,6 +122,8 @@ class PrebuiltCatalogDownloader(
         const val DEFAULT_MANIFEST_URL = "$DEFAULT_RELEASE_BASE_URL/$DEFAULT_MANIFEST_NAME"
 
         internal const val MAX_FAILED_ATTEMPTS = 5
+        /** Manifests read per download: the first, and one more if the release changed meanwhile. */
+        internal const val MAX_MANIFEST_READS = 2
         internal const val COMPLETE_ARCHIVE_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
         internal const val SPACE_MARGIN_BYTES = 128L * 1024 * 1024
 
@@ -183,8 +190,8 @@ class PrebuiltCatalogDownloader(
 
     override suspend fun fetchLatestManifest(): PrebuiltCatalogManifest? = withContext(Dispatchers.IO) {
         try {
-            fetchManifest().takeIf { it.schemaVersion == expectedSchemaVersion }
-        } catch (_: Exception) {
+            fetchManifest().takeIf { incompatibility(it) == null }
+        } catch (_: IOException) {
             null
         }
     }
@@ -194,12 +201,7 @@ class PrebuiltCatalogDownloader(
         onProgress: suspend (DownloadProgress) -> Unit
     ): Int = withContext(Dispatchers.IO) {
         onProgress(DownloadProgress(isRunning = true, statusText = "Checking puzzle catalog…"))
-        val manifest = fetchManifest()
-        if (manifest.schemaVersion != expectedSchemaVersion) {
-            throw PrebuiltUnavailableException(
-                "Prebuilt catalog schema v${manifest.schemaVersion} does not match app schema v$expectedSchemaVersion."
-            )
-        }
+        var manifest = fetchCompatibleManifest()
 
         // Skip re-downloading hundreds of megabytes if the phone already holds this exact build.
         if (isRefresh &&
@@ -222,38 +224,54 @@ class PrebuiltCatalogDownloader(
             return@withContext count
         }
 
-        val assetUrl = "${releaseBaseUrl.trimEnd('/')}/${manifest.assetName}"
         val startMs = clock()
-        downloadArchive(assetUrl, manifest, onProgress)
+        for (read in 1..MAX_MANIFEST_READS) {
+            try {
+                downloadArchive("${releaseBaseUrl.trimEnd('/')}/${manifest.assetName}", manifest, onProgress)
 
-        // Verify SHA-256 before touching the live database.
-        onProgress(
-            DownloadProgress(
-                isRunning = true,
-                compressedBytesRead = manifest.compressedBytes,
-                totalCompressedBytes = manifest.compressedBytes,
-                statusText = "Verifying puzzle database…",
-                isImporting = true
-            )
-        )
-        val actualSha256 = sha256Of(archiveFile)
-        if (!actualSha256.equals(manifest.sha256, ignoreCase = true)) {
-            deleteArchive()
-            throw PrebuiltUnavailableException("Downloaded catalog checksum mismatch.")
+                // Verify SHA-256 before touching the live database.
+                onProgress(
+                    DownloadProgress(
+                        isRunning = true,
+                        compressedBytesRead = manifest.compressedBytes,
+                        totalCompressedBytes = manifest.compressedBytes,
+                        statusText = "Verifying puzzle database…",
+                        isImporting = true
+                    )
+                )
+                if (!sha256Of(archiveFile).equals(manifest.sha256, ignoreCase = true)) {
+                    deleteArchive()
+                    throw ReleaseChangedException("Downloaded catalog checksum mismatch.")
+                }
+                break
+            } catch (e: ReleaseChangedException) {
+                // A monthly rebuild may have replaced the release while this was downloading.
+                val latest = fetchCompatibleManifest()
+                if (read == MAX_MANIFEST_READS || latest.sha256.equals(manifest.sha256, ignoreCase = true)) {
+                    deleteArchive()
+                    throw PrebuiltUnavailableException(e.message ?: "Prebuilt catalog release changed.", e)
+                }
+                log("Prebuilt catalog release changed during download; restarting with the new build.")
+                manifest = latest
+            }
         }
 
-        // Check space before unpacking. Existing catalog files are deleted right before writing
-        // the unpacked file, so their bytes count toward available space.
-        val unpackNeeds = unpackSpaceNeeded(manifest.uncompressedBytes)
+        // Keep the current catalog playable (and safe if unpacking fails) whenever there is room
+        // for both copies; otherwise delete it first, crediting its bytes toward the space needed.
         val freeBeforeUnpack = freeSpace(archiveDir)
-        if (freeBeforeUnpack < unpackNeeds) {
-            throw InsufficientStorageException(notEnoughStorage(unpackNeeds, freeBeforeUnpack))
+        val deleteOldFirst = freeBeforeUnpack < manifest.uncompressedBytes + SPACE_MARGIN_BYTES
+        if (deleteOldFirst) {
+            val unpackNeeds = unpackSpaceNeeded(manifest.uncompressedBytes)
+            if (freeBeforeUnpack < unpackNeeds) {
+                throw InsufficientStorageException(notEnoughStorage(unpackNeeds, freeBeforeUnpack))
+            }
         }
 
         val unpackStatus = if (isRefresh) "Updating puzzle database…" else "Unpacking puzzle database…"
         var importedCount = manifest.puzzleCount
         try {
             catalogDb.replaceDatabaseFile(
+                deleteOldFirst = deleteOldFirst,
                 writeInto = { tempDbFile ->
                     decompressArchive(archiveFile, manifest.compressedBytes, tempDbFile) { bytesRead ->
                         onProgress(
@@ -290,8 +308,6 @@ class PrebuiltCatalogDownloader(
                     }
                 }
             )
-        } catch (ce: CancellationException) {
-            throw ce
         } catch (e: IOException) {
             deleteArchive()
             throw PrebuiltUnavailableException("Could not unpack prebuilt catalog: ${e.message}", e)
@@ -316,20 +332,48 @@ class PrebuiltCatalogDownloader(
         importedCount
     }
 
-    private fun fetchManifest(): PrebuiltCatalogManifest {
+    /** Fetches and checks the manifest, deleting any saved archive of a release this app can't use. */
+    private suspend fun fetchCompatibleManifest(): PrebuiltCatalogManifest {
+        val manifest = fetchManifest()
+        incompatibility(manifest)?.let { reason ->
+            deleteArchive()
+            throw PrebuiltUnavailableException(reason)
+        }
+        return manifest
+    }
+
+    /** Why this app can't install a catalog built for [manifest], or `null` if it can. */
+    private suspend fun incompatibility(manifest: PrebuiltCatalogManifest): String? {
+        if (manifest.schemaVersion != expectedSchemaVersion) {
+            return "Prebuilt catalog schema v${manifest.schemaVersion} does not match app schema v$expectedSchemaVersion."
+        }
+        val expectedHash = catalogDb.schemaIdentityHash()
+        if (expectedHash != null && manifest.identityHash != expectedHash) {
+            return "Prebuilt catalog was built from a different v${manifest.schemaVersion} schema."
+        }
+        return null
+    }
+
+    private suspend fun fetchManifest(): PrebuiltCatalogManifest {
         val request = Request.Builder()
             .url(manifestUrl)
             .header("User-Agent", "PocketTactics-Android/1.0")
             .build()
         try {
-            okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw PrebuiltUnavailableException("Manifest request returned HTTP ${response.code}.")
+            for (attempt in 1..2) {
+                okHttpClient.newCall(request).execute().use { response ->
+                    // Publishing replaces the manifest, so it can be missing for a moment.
+                    if (response.code == 404 && attempt == 1) return@use
+                    if (!response.isSuccessful) {
+                        throw PrebuiltUnavailableException("Manifest request returned HTTP ${response.code}.")
+                    }
+                    val body = response.body.string()
+                    return parseManifest(body)
+                        ?: throw PrebuiltUnavailableException("Catalog manifest could not be parsed.")
                 }
-                val body = response.body.string()
-                return parseManifest(body)
-                    ?: throw PrebuiltUnavailableException("Catalog manifest could not be parsed.")
+                delay(retryDelayMs(1))
             }
+            throw PrebuiltUnavailableException("Manifest request returned HTTP 404.")
         } catch (e: PrebuiltUnavailableException) {
             throw e
         } catch (e: IOException) {
@@ -363,18 +407,22 @@ class PrebuiltCatalogDownloader(
                 meta = downloadOnce(assetUrl, manifest, meta, onProgress)
                 writeMeta(meta.copy(completedAtMs = clock()))
                 return
-            } catch (ce: CancellationException) {
-                throw ce
             } catch (e: InsufficientStorageException) {
                 throw e
             } catch (e: PrebuiltUnavailableException) {
+                throw e
+            } catch (e: ReleaseChangedException) {
                 throw e
             } catch (e: IOException) {
                 meta = readMeta()
                 if (archiveFile.length() > sizeBefore) failedAttempts = 0
                 failedAttempts++
                 if (failedAttempts >= MAX_FAILED_ATTEMPTS) {
-                    throw PrebuiltUnavailableException("Prebuilt catalog download failed after retries.", e)
+                    // Keep the partial archive: trying again later resumes it.
+                    throw IOException(
+                        "Puzzle database download keeps getting interrupted. Check your connection and try again.",
+                        e
+                    )
                 }
                 onProgress(
                     DownloadProgress(
@@ -416,7 +464,7 @@ class PrebuiltCatalogDownloader(
             val startAt: Long
             when {
                 resumed -> {
-                    meta = knownMeta!!
+                    meta = knownMeta
                     startAt = saved
                 }
                 response.isSuccessful && response.code != 206 -> {
@@ -434,6 +482,10 @@ class PrebuiltCatalogDownloader(
                 }
                 response.code >= 500 || response.code == 408 || response.code == 429 ->
                     throw IOException("Release server returned HTTP ${response.code}")
+                response.code == 404 || response.code == 410 -> {
+                    deleteArchive()
+                    throw ReleaseChangedException("Prebuilt catalog asset is gone (HTTP ${response.code}).")
+                }
                 else -> throw PrebuiltUnavailableException("Release server returned HTTP ${response.code}")
             }
 

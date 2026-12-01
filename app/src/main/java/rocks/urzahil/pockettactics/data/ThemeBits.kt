@@ -22,6 +22,26 @@ object ThemeBits {
         val isEmpty: Boolean get() = lo == 0L && hi == 0L
     }
 
+    /**
+     * The space-separated theme names in [themes], first occurrence order, without repeats.
+     * Puzzles list a handful of themes, so a list scan beats building a set for each one.
+     */
+    fun distinctThemes(themes: String): List<String> {
+        val result = ArrayList<String>(6)
+        var start = 0
+        val len = themes.length
+        while (start < len) {
+            while (start < len && themes[start] == ' ') start++
+            if (start >= len) break
+            var end = themes.indexOf(' ', start)
+            if (end < 0) end = len
+            val token = themes.substring(start, end)
+            if (token !in result) result.add(token)
+            start = end + 1
+        }
+        return result
+    }
+
     fun maskOf(bitIndices: Iterable<Int>): Mask {
         var lo = 0L
         var hi = 0L

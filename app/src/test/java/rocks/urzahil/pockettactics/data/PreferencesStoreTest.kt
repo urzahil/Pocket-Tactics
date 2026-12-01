@@ -117,6 +117,8 @@ class PreferencesStoreTest {
         assertEquals(shaV1, store.getInstalledCatalogSha256())
         assertFalse(prefs.hasRemoteCatalogUpdate())
         assertFalse(prefs.shouldSuggestRefresh(day35))
+        // No newer build for 45+ days means publishing stalled: the 30-day reminder applies again.
+        assertTrue(prefs.shouldSuggestRefresh(day0 + 50L * UserPreferences.ONE_DAY_MS))
         assertFalse(prefs.needsAutomaticUpdateCheck(day0 + UserPreferences.ONE_DAY_MS - 1L))
         assertTrue(prefs.needsAutomaticUpdateCheck(day1))
 

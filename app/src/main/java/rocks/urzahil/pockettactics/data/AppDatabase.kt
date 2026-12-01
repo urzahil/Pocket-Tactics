@@ -38,9 +38,6 @@ abstract class AppDatabase : RoomDatabase() {
     }
 
     companion object {
-        @Volatile
-        private var INSTANCE: AppDatabase? = null
-
         internal val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
@@ -158,77 +155,53 @@ abstract class AppDatabase : RoomDatabase() {
         }
 
         /**
-         * Replaces the 24M-row `puzzle_themes` table (~1.84 GB) and redundant `index_puzzles_rating`
-         * with a 124-bit theme mask on `puzzles`, a small `theme_dict` lookup table, a covering
-         * index `(isSolved, rating, themeMaskLo, themeMaskHi)`, and `rare_puzzle_themes` for rare
-         * themes only.
+         * Version 7 replaces the 24M-row `puzzle_themes` table with theme bitmasks on `puzzles`.
+         *
+         * Rewriting a v6 catalog in place would rewrite every one of its ~6M rows inside the
+         * migration's single transaction: minutes of work on first launch, a write-ahead log about
+         * the size of the table (an `SQLITE_FULL` crash loop on a nearly full phone), and no
+         * rare-theme index. Since version 5 this database holds only the catalog (progress lives in
+         * [ProgressDatabase]), so the catalog is dropped instead: the app asks for a download, which
+         * installs the prebuilt catalog in seconds and replays the solved flags from the progress
+         * database. Android creates databases with `auto_vacuum = FULL`, so dropping every catalog
+         * table also gives the space back when the migration commits. The tables are created
+         * exactly as Room's exported v7 schema declares them.
          */
         internal val MIGRATION_6_7 = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("DROP TRIGGER IF EXISTS `theme_counts_on_solve`")
-                db.execSQL("DROP INDEX IF EXISTS `index_puzzles_rating`")
-                db.execSQL("DROP INDEX IF EXISTS `index_puzzles_isSolved_rating`")
-                db.execSQL("ALTER TABLE `puzzles` ADD COLUMN `themeMaskLo` INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE `puzzles` ADD COLUMN `themeMaskHi` INTEGER NOT NULL DEFAULT 0")
+                for (table in listOf("puzzle_themes", "puzzles", "theme_rating_counts", "catalog_meta")) {
+                    db.execSQL("DROP TABLE IF EXISTS `$table`")
+                }
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `puzzles` (`id` TEXT NOT NULL, `fen` TEXT NOT NULL, " +
+                        "`moves` TEXT NOT NULL, `rating` INTEGER NOT NULL, `themes` TEXT NOT NULL, " +
+                        "`gameUrl` TEXT NOT NULL, `isSolved` INTEGER NOT NULL, " +
+                        "`importId` INTEGER NOT NULL DEFAULT 0, `ratingDeviation` INTEGER NOT NULL, " +
+                        "`popularity` INTEGER NOT NULL, `nbPlays` INTEGER NOT NULL, `openingTags` TEXT NOT NULL, " +
+                        "`themeMaskLo` INTEGER NOT NULL DEFAULT 0, `themeMaskHi` INTEGER NOT NULL DEFAULT 0, " +
+                        "PRIMARY KEY(`id`))"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_puzzles_isSolved_rating_themeMaskLo_themeMaskHi` " +
+                        "ON `puzzles` (`isSolved`, `rating`, `themeMaskLo`, `themeMaskHi`)"
+                )
                 db.execSQL(
                     "CREATE TABLE IF NOT EXISTS `theme_dict` (`bitIndex` INTEGER NOT NULL, " +
                         "`theme` TEXT NOT NULL, `isRare` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`bitIndex`))"
                 )
-                db.execSQL(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_theme_dict_theme` ON `theme_dict` (`theme`)"
-                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_theme_dict_theme` ON `theme_dict` (`theme`)")
                 db.execSQL(
                     "CREATE TABLE IF NOT EXISTS `rare_puzzle_themes` (`themeId` INTEGER NOT NULL, " +
                         "`puzzleRowId` INTEGER NOT NULL, PRIMARY KEY(`themeId`, `puzzleRowId`))"
                 )
-
-                // Populate theme_dict from existing puzzle_themes so existing offline catalogs keep
-                // working without forcing an immediate re-download.
-                val themes = ArrayList<String>()
-                db.query("SELECT DISTINCT `theme` FROM `puzzle_themes` ORDER BY `theme`").use { c ->
-                    while (c.moveToNext() && themes.size < ThemeBits.MAX_THEMES) {
-                        themes.add(c.getString(0))
-                    }
-                }
-                val insertDict = db.compileStatement(
-                    "INSERT OR IGNORE INTO `theme_dict` (`bitIndex`, `theme`, `isRare`) VALUES (?, ?, 0)"
-                )
-                try {
-                    for (i in themes.indices) {
-                        insertDict.bindLong(1, i.toLong())
-                        insertDict.bindString(2, themes[i])
-                        insertDict.executeInsert()
-                    }
-                } finally {
-                    insertDict.close()
-                }
-
-                if (themes.isNotEmpty()) {
-                    // puzzle_themes has PRIMARY KEY(puzzleId, theme), so bit indices per puzzle are
-                    // unique and SUM(1 << bit) equals bitwise OR without overflowing signed 64-bit.
-                    db.execSQL(
-                        """
-                        UPDATE `puzzles` SET
-                            `themeMaskLo` = COALESCE((
-                                SELECT SUM(1 << td.`bitIndex`)
-                                FROM `puzzle_themes` pt
-                                JOIN `theme_dict` td ON td.`theme` = pt.`theme`
-                                WHERE pt.`puzzleId` = `puzzles`.`id` AND td.`bitIndex` < ${ThemeBits.LO_BITS}
-                            ), 0),
-                            `themeMaskHi` = COALESCE((
-                                SELECT SUM(1 << (td.`bitIndex` - ${ThemeBits.LO_BITS}))
-                                FROM `puzzle_themes` pt
-                                JOIN `theme_dict` td ON td.`theme` = pt.`theme`
-                                WHERE pt.`puzzleId` = `puzzles`.`id` AND td.`bitIndex` >= ${ThemeBits.LO_BITS}
-                            ), 0)
-                        """.trimIndent()
-                    )
-                }
-
-                db.execSQL("DROP TABLE IF EXISTS `puzzle_themes`")
                 db.execSQL(
-                    "CREATE INDEX IF NOT EXISTS `index_puzzles_isSolved_rating_themeMaskLo_themeMaskHi` " +
-                        "ON `puzzles` (`isSolved`, `rating`, `themeMaskLo`, `themeMaskHi`)"
+                    "CREATE TABLE IF NOT EXISTS `theme_rating_counts` (`theme` TEXT NOT NULL, " +
+                        "`rating` INTEGER NOT NULL, `unsolved` INTEGER NOT NULL, PRIMARY KEY(`theme`, `rating`))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `catalog_meta` (`key` TEXT NOT NULL, `value` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`key`))"
                 )
             }
         }
@@ -281,6 +254,10 @@ abstract class AppDatabase : RoomDatabase() {
         /**
          * Opens a fresh [AppDatabase] handle. Used by [RoomCatalogDatabaseHolder] so the catalog
          * file can be closed, swapped with a prebuilt SQLite database, and reopened cleanly.
+         *
+         * [progressDao] receives the progress moved out of databases older than version 5. The
+         * destructive fallback is safe here: from version 5 on this database holds only the
+         * catalog, which can be downloaded again.
          */
         fun open(context: Context, progressDao: () -> ProgressDao): AppDatabase =
             Room.databaseBuilder(
@@ -292,16 +269,5 @@ abstract class AppDatabase : RoomDatabase() {
                 .addCallback(openCallback)
                 .fallbackToDestructiveMigration(dropAllTables = false)
                 .build()
-
-        /**
-         * [progressDao] receives the progress moved out of databases older than version 5. The
-         * destructive fallback is safe here: from version 5 on this database holds only the
-         * catalog, which can be downloaded again.
-         */
-        fun getInstance(context: Context, progressDao: () -> ProgressDao): AppDatabase {
-            return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: open(context, progressDao).also { INSTANCE = it }
-            }
-        }
     }
 }

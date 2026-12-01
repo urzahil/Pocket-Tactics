@@ -13,49 +13,8 @@ class ThemeRatingCounter {
 
     /** Counts one puzzle; a theme listed twice counts once. */
     fun addSpaceSeparated(themes: String, rating: Int) {
-        if (themes.isEmpty()) return
-        val len = themes.length
-        var start = 0
-        var seenCount = 0
-        var firstTheme: String? = null
-        var seenList: ArrayList<String>? = null
-        while (start < len) {
-            while (start < len && themes[start] == ' ') start++
-            if (start >= len) break
-            var end = themes.indexOf(' ', start)
-            if (end < 0) end = len
-            val token = themes.substring(start, end)
-            val isDuplicate = when {
-                seenCount == 0 -> {
-                    firstTheme = token
-                    seenCount = 1
-                    false
-                }
-                seenCount == 1 -> {
-                    if (token == firstTheme) {
-                        true
-                    } else {
-                        seenList = ArrayList<String>(6).apply {
-                            add(firstTheme!!)
-                            add(token)
-                        }
-                        seenCount = 2
-                        false
-                    }
-                }
-                else -> {
-                    val list = seenList!!
-                    if (token in list) {
-                        true
-                    } else {
-                        list.add(token)
-                        false
-                    }
-                }
-            }
-            if (!isDuplicate) count(token, rating)
-            start = end + 1
-        }
+        val unique = ThemeBits.distinctThemes(themes)
+        for (i in unique.indices) count(unique[i], rating)
     }
 
     private fun count(theme: String, rating: Int) {

@@ -90,11 +90,11 @@ class PuzzleSelectionBenchmark {
         }
         encoder.allBitIndices()["rare"]?.let { rareBit -> dao.rebuildRareThemes(listOf(rareBit)) }
         val repository = PuzzleRepository(
-            puzzleDao = dao,
+            catalogDb = CatalogDatabase.fixed(dao),
             progressDao = progressDb.progressDao(),
             preferencesStore = PreferencesStore(InMemoryPreferencesDataStore()),
             downloader = LichessDownloader(
-                dao,
+                CatalogDatabase.fixed(dao),
                 SolvedLedger.of(progressDb.progressDao()),
                 archiveDir = createTempDirectory("archive").toFile()
             ),

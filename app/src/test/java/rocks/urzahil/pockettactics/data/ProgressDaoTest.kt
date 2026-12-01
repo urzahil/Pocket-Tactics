@@ -72,11 +72,10 @@ class ProgressDaoTest {
     }
 
     @Test
-    fun `the ledger answers which puzzles are solved`() = runTest {
+    fun `the ledger lists the solved puzzles`() = runTest {
         dao.insertSolvedRecord(SolvedPuzzleEntity("a", 1L, 0, false, 1500))
         dao.insertSolvedRecord(SolvedPuzzleEntity("b", 2L, 1, true, 1600))
 
-        assertEquals(setOf("b"), dao.solvedAmong(listOf("b", "c")).toSet())
         assertEquals(setOf("a", "b"), dao.allSolvedIds().toSet())
         assertEquals(2, dao.observeSolvedCount().first())
     }

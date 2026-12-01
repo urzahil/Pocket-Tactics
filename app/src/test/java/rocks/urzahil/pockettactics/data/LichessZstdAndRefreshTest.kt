@@ -31,10 +31,11 @@ class LichessZstdAndRefreshTest {
         }
 
         val parsedRows = mutableListOf<PuzzleEntity>()
+        val encoder = ThemeBitEncoder.withKnownThemes()
         ZstdInputStream(ByteArrayInputStream(compressed)).use { zstdIn ->
             BufferedReader(InputStreamReader(zstdIn, Charsets.UTF_8)).use { reader ->
                 reader.lineSequence().forEach { line ->
-                    LichessCsvParser.parseLine(line)?.let(parsedRows::add)
+                    LichessCsvParser.parseLine(line, themeEncoder = encoder)?.let(parsedRows::add)
                 }
             }
         }

@@ -10,20 +10,20 @@ import rocks.urzahil.pockettactics.chess.PieceColor
 import rocks.urzahil.pockettactics.testing.SamplePuzzles
 
 class LichessCsvParserTest {
+    private val encoder = ThemeBitEncoder.withKnownThemes()
 
     @Test
     fun `skips the header, blank lines and malformed rows`() {
-        assertNull(LichessCsvParser.parseLine(SamplePuzzles.HEADER))
-        assertNull(LichessCsvParser.parseLine("   "))
-        assertNull(LichessCsvParser.parseLine("abc,fen,e2e4 e7e5,notANumber,1,1,1,fork"))
-        assertNull("too few columns", LichessCsvParser.parseLine("abc,fen,e2e4 e7e5"))
-        assertNull("needs a setup move and a reply", LichessCsvParser.parseLine("abc,fen,e2e4,1500,1,1,1,fork"))
-        assertNull("needs an id", LichessCsvParser.parseLine(",fen,e2e4 e7e5,1500,1,1,1,fork"))
+        assertNull(LichessCsvParser.parseLine(SamplePuzzles.HEADER, themeEncoder = encoder))
+        assertNull(LichessCsvParser.parseLine("   ", themeEncoder = encoder))
+        assertNull(LichessCsvParser.parseLine("abc,fen,e2e4 e7e5,notANumber,1,1,1,fork", themeEncoder = encoder))
+        assertNull("too few columns", LichessCsvParser.parseLine("abc,fen,e2e4 e7e5", themeEncoder = encoder))
+        assertNull("needs a setup move and a reply", LichessCsvParser.parseLine("abc,fen,e2e4,1500,1,1,1,fork", themeEncoder = encoder))
+        assertNull("needs an id", LichessCsvParser.parseLine(",fen,e2e4 e7e5,1500,1,1,1,fork", themeEncoder = encoder))
     }
 
     @Test
     fun `parses a row, tags the import, strips lichess origin and de-duplicates themes into bitmask`() {
-        val encoder = ThemeBitEncoder.withKnownThemes()
         val puzzle = requireNotNull(
             LichessCsvParser.parseLine(
                 "abc,8/8/8/8/8/8/8/K6k b - - 0 1,e2e4 e7e5,1500,80,90,12,fork fork pin,https://lichess.org/game123#42,Sicilian",
@@ -47,7 +47,8 @@ class LichessCsvParserTest {
     fun `handles quoted fields with commas and escaped quotes`() {
         val puzzle = requireNotNull(
             LichessCsvParser.parseLine(
-                "abc,fen,e2e4 e7e5,1500,80,90,12,fork,\"https://x/a,b \"\"q\"\"\",\"Opening, Line\""
+                "abc,fen,e2e4 e7e5,1500,80,90,12,fork,\"https://x/a,b \"\"q\"\"\",\"Opening, Line\"",
+                themeEncoder = encoder
             )
         )
         assertEquals("https://x/a,b \"q\"", puzzle.gameUrl)
@@ -57,7 +58,7 @@ class LichessCsvParserTest {
 
     @Test
     fun `missing optional numbers fall back to defaults`() {
-        val puzzle = requireNotNull(LichessCsvParser.parseLine("abc,fen,e2e4 e7e5,1500,,,,"))
+        val puzzle = requireNotNull(LichessCsvParser.parseLine("abc,fen,e2e4 e7e5,1500,,,,", themeEncoder = encoder))
         assertEquals(1500, puzzle.rating)
         assertEquals("", puzzle.gameUrl)
         assertEquals("", puzzle.fullGameUrl())
