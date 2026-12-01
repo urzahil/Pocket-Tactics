@@ -74,7 +74,8 @@ fun DatabaseSyncScreen(
     onSetHaptics: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isRefreshDue = preferences.isRefreshDue()
+    val hasRemoteUpdate = preferences.hasRemoteCatalogUpdate()
+    val shouldSuggestRefresh = preferences.shouldSuggestRefresh()
     val daysOld = preferences.daysSinceLastDownload()
     val locale = LocalConfiguration.current.locales[0]
     val formattedDate = remember(preferences.lastDownloadedAtEpochMs, locale) {
@@ -139,7 +140,12 @@ fun DatabaseSyncScreen(
                             Icons.Default.CloudDownload,
                             stringResource(R.string.last_updated_never)
                         )
-                        isRefreshDue -> Triple(
+                        hasRemoteUpdate -> Triple(
+                            WarningAmber,
+                            Icons.Default.Refresh,
+                            stringResource(R.string.library_update_available, formattedDate)
+                        )
+                        shouldSuggestRefresh -> Triple(
                             WarningAmber,
                             Icons.Default.Schedule,
                             pluralStringResource(R.plurals.library_refresh_due, daysOld, formattedDate, daysOld)

@@ -58,7 +58,12 @@ class PuzzleDownloadWorker(
                     promoteToForeground(progress)
                 }
             }
-            Result.success(workDataOf(KEY_IMPORTED to imported))
+            Result.success(
+                workDataOf(
+                    KEY_IMPORTED to imported,
+                    KEY_UP_TO_DATE to lastProgress.alreadyUpToDate
+                )
+            )
         } catch (ce: CancellationException) {
             withContext(NonCancellable) { repository.recordPartialDownload() }
             throw ce
@@ -152,6 +157,7 @@ class PuzzleDownloadWorker(
         const val KEY_TOTAL_BYTES = "total_bytes"
         const val KEY_STATUS = "status"
         const val KEY_IMPORTING = "importing"
+        const val KEY_UP_TO_DATE = "up_to_date"
         const val KEY_ERROR = "error"
 
         private const val CHANNEL_ID = "puzzle_download"

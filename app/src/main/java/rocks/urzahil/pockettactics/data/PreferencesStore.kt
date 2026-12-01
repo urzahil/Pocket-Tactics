@@ -33,7 +33,17 @@ data class UserPreferences(
     /** Keep the puzzle's themes hidden until it is finished, so they do not give the motif away. */
     val hideThemesUntilSolved: Boolean = false,
     val moveSounds: Boolean = true,
-    val haptics: Boolean = true
+    val haptics: Boolean = true,
+    /** SHA-256 of the installed prebuilt catalog archive, or empty when imported via direct CSV. */
+    val installedCatalogSha256: String = "",
+    /** Build timestamp from `catalog_v7.json` for the installed prebuilt catalog, if known. */
+    val installedCatalogBuiltAtEpochMs: Long = 0L,
+    /** Latest SHA-256 reported by GitHub Releases (`catalog_v7.json`), or empty if unchecked. */
+    val remoteCatalogSha256: String = "",
+    /** Build timestamp of the latest GitHub Releases catalog, if known. */
+    val remoteCatalogBuiltAtEpochMs: Long = 0L,
+    /** When the app last successfully checked GitHub Releases for a newer catalog. */
+    val lastUpdateCheckAtEpochMs: Long = 0L
 ) {
     /** The lower rating limit puzzles are served with: [minRating], or the user's level. */
     val effectiveMinRating: Int
@@ -47,6 +57,36 @@ data class UserPreferences(
         return (nowEpochMs - lastDownloadedAtEpochMs) >= REFRESH_INTERVAL_MS
     }
 
+    /**
+     * Whether a newer prebuilt catalog has been seen on GitHub Releases compared to what is
+     * currently installed.
+     */
+    fun hasRemoteCatalogUpdate(): Boolean {
+        if (remoteCatalogSha256.isEmpty()) return false
+        if (installedCatalogSha256.isNotEmpty()) {
+            return !remoteCatalogSha256.equals(installedCatalogSha256, ignoreCase = true)
+        }
+        // Catalog came from direct CSV or an older app version: treat the GitHub build as newer
+        // only when it was built after our local download.
+        return lastDownloadedAtEpochMs > 0L && remoteCatalogBuiltAtEpochMs > lastDownloadedAtEpochMs
+    }
+
+    /**
+     * Whether the app should suggest refreshing the puzzle database:
+     * - Once GitHub has been checked, rely on whether a newer catalog is actually published.
+     * - Before any successful check (e.g. strictly offline), fall back to the 30-day reminder.
+     */
+    fun shouldSuggestRefresh(nowEpochMs: Long = System.currentTimeMillis()): Boolean {
+        if (remoteCatalogSha256.isNotEmpty()) return hasRemoteCatalogUpdate()
+        return isRefreshDue(nowEpochMs)
+    }
+
+    /** Whether enough time has passed to run a silent background check against GitHub Releases. */
+    fun needsAutomaticUpdateCheck(nowEpochMs: Long = System.currentTimeMillis()): Boolean {
+        if (lastUpdateCheckAtEpochMs <= 0L) return true
+        return (nowEpochMs - lastUpdateCheckAtEpochMs) >= UPDATE_CHECK_INTERVAL_MS
+    }
+
     fun daysSinceLastDownload(nowEpochMs: Long = System.currentTimeMillis()): Int {
         if (lastDownloadedAtEpochMs <= 0L) return -1
         return ((nowEpochMs - lastDownloadedAtEpochMs) / ONE_DAY_MS).toInt().coerceAtLeast(0)
@@ -55,6 +95,7 @@ data class UserPreferences(
     companion object {
         const val ONE_DAY_MS = 24L * 60L * 60L * 1000L
         const val REFRESH_INTERVAL_MS = 30L * ONE_DAY_MS
+        const val UPDATE_CHECK_INTERVAL_MS = ONE_DAY_MS
     }
 }
 
@@ -83,6 +124,12 @@ class PreferencesStore(private val dataStore: DataStore<Preferences>) {
 
         /** The rating_history row the rating, peak and streak above already include. */
         val APPLIED_RATING_ID = longPreferencesKey("applied_rating_history_id")
+
+        val INSTALLED_CATALOG_SHA256 = stringPreferencesKey("installed_catalog_sha256")
+        val INSTALLED_CATALOG_BUILT_AT = longPreferencesKey("installed_catalog_built_at_ms")
+        val REMOTE_CATALOG_SHA256 = stringPreferencesKey("remote_catalog_sha256")
+        val REMOTE_CATALOG_BUILT_AT = longPreferencesKey("remote_catalog_built_at_ms")
+        val LAST_UPDATE_CHECK_AT = longPreferencesKey("last_update_check_at_ms")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -105,12 +152,21 @@ class PreferencesStore(private val dataStore: DataStore<Preferences>) {
             matchMyRating = prefs[Keys.MATCH_MY_RATING] ?: false,
             hideThemesUntilSolved = prefs[Keys.HIDE_THEMES] ?: false,
             moveSounds = prefs[Keys.MOVE_SOUNDS] ?: true,
-            haptics = prefs[Keys.HAPTICS] ?: true
+            haptics = prefs[Keys.HAPTICS] ?: true,
+            installedCatalogSha256 = prefs[Keys.INSTALLED_CATALOG_SHA256] ?: "",
+            installedCatalogBuiltAtEpochMs = prefs[Keys.INSTALLED_CATALOG_BUILT_AT] ?: 0L,
+            remoteCatalogSha256 = prefs[Keys.REMOTE_CATALOG_SHA256] ?: "",
+            remoteCatalogBuiltAtEpochMs = prefs[Keys.REMOTE_CATALOG_BUILT_AT] ?: 0L,
+            lastUpdateCheckAtEpochMs = prefs[Keys.LAST_UPDATE_CHECK_AT] ?: 0L
         )
     }
 
     suspend fun getCurrentRating(): Int {
         return preferencesFlow.first().userRating
+    }
+
+    suspend fun getInstalledCatalogSha256(): String {
+        return dataStore.data.first()[Keys.INSTALLED_CATALOG_SHA256] ?: ""
     }
 
     suspend fun setLastDownloadedAt(epochMs: Long) {
@@ -121,6 +177,42 @@ class PreferencesStore(private val dataStore: DataStore<Preferences>) {
     suspend fun setLastDownloadedAtIfUnset(epochMs: Long) {
         dataStore.edit { prefs ->
             if ((prefs[Keys.LAST_DOWNLOADED_AT] ?: 0L) <= 0L) prefs[Keys.LAST_DOWNLOADED_AT] = epochMs
+        }
+    }
+
+    /** Records the prebuilt catalog manifest that was just installed (and marks remote in sync). */
+    suspend fun recordInstalledPrebuiltCatalog(
+        sha256: String,
+        builtAtEpochMs: Long,
+        checkedAtEpochMs: Long = System.currentTimeMillis()
+    ) {
+        dataStore.edit { prefs ->
+            prefs[Keys.INSTALLED_CATALOG_SHA256] = sha256
+            prefs[Keys.INSTALLED_CATALOG_BUILT_AT] = builtAtEpochMs
+            prefs[Keys.REMOTE_CATALOG_SHA256] = sha256
+            prefs[Keys.REMOTE_CATALOG_BUILT_AT] = builtAtEpochMs
+            prefs[Keys.LAST_UPDATE_CHECK_AT] = checkedAtEpochMs
+        }
+    }
+
+    /** Clears prebuilt catalog metadata after a direct Lichess CSV import. */
+    suspend fun clearInstalledPrebuiltCatalog() {
+        dataStore.edit { prefs ->
+            prefs.remove(Keys.INSTALLED_CATALOG_SHA256)
+            prefs.remove(Keys.INSTALLED_CATALOG_BUILT_AT)
+        }
+    }
+
+    /** Saves the latest manifest metadata seen on GitHub Releases. */
+    suspend fun recordRemoteCatalogCheck(
+        remoteSha256: String,
+        remoteBuiltAtEpochMs: Long,
+        checkedAtEpochMs: Long = System.currentTimeMillis()
+    ) {
+        dataStore.edit { prefs ->
+            prefs[Keys.REMOTE_CATALOG_SHA256] = remoteSha256
+            prefs[Keys.REMOTE_CATALOG_BUILT_AT] = remoteBuiltAtEpochMs
+            prefs[Keys.LAST_UPDATE_CHECK_AT] = checkedAtEpochMs
         }
     }
 
@@ -156,7 +248,7 @@ class PreferencesStore(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { it[Keys.HAPTICS] = enabled }
     }
 
-    /** The rating_history row last applied by [recordRatedOutcome]; null before any was recorded. */
+    /** The rating_history row the rating, peak and streaks above already include. */
     suspend fun appliedRatingHistoryId(): Long? = dataStore.data.first()[Keys.APPLIED_RATING_ID]
 
     suspend fun setAppliedRatingHistoryId(historyId: Long) {

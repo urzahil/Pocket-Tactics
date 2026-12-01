@@ -34,6 +34,7 @@ class PocketTacticsApplication : Application() {
     val repository: PuzzleRepository by lazy {
         val progressDao = ProgressDatabase.getInstance(this).progressDao()
         val solvedLedger = SolvedLedger.of(progressDao)
+        val preferencesStore = PreferencesStore(this)
         // Opening a catalog from before version 5 moves its progress into the progress database.
         val catalogDb = RoomCatalogDatabaseHolder(this) { progressDao }
         val archiveDir = File(noBackupFilesDir, "archive")
@@ -43,6 +44,13 @@ class PocketTacticsApplication : Application() {
             solvedLedger = solvedLedger,
             archiveDir = archiveDir,
             freeSpace = ::allocatableBytes,
+            installedSha256 = preferencesStore::getInstalledCatalogSha256,
+            onManifestInstalled = { manifest ->
+                preferencesStore.recordInstalledPrebuiltCatalog(
+                    sha256 = manifest.sha256,
+                    builtAtEpochMs = manifest.builtAtEpochMs
+                )
+            },
             log = log
         )
         val csvFallbackDownloader = LichessDownloader(
@@ -50,17 +58,19 @@ class PocketTacticsApplication : Application() {
             solvedLedger = solvedLedger,
             archiveDir = archiveDir,
             freeSpace = ::allocatableBytes,
+            onCsvImported = preferencesStore::clearInstalledPrebuiltCatalog,
             log = log
         )
         PuzzleRepository(
             catalogDb = catalogDb,
             progressDao = progressDao,
-            preferencesStore = PreferencesStore(this),
+            preferencesStore = preferencesStore,
             downloader = FallbackCatalogDownloader(
                 primary = prebuiltDownloader,
                 fallback = csvFallbackDownloader,
                 log = log
-            )
+            ),
+            updateChecker = prebuiltDownloader
         )
     }
 }

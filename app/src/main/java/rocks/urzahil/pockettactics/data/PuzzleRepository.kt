@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
@@ -30,6 +31,7 @@ class PuzzleRepository(
     private val progressDao: ProgressDao,
     private val preferencesStore: PreferencesStore,
     private val downloader: CatalogDownloader,
+    private val updateChecker: CatalogUpdateChecker? = null,
     private val random: Random = Random.Default,
     private val sparseMatchCap: Int = SPARSE_MATCH_CAP
 ) {
@@ -39,6 +41,7 @@ class PuzzleRepository(
         progressDao: ProgressDao,
         preferencesStore: PreferencesStore,
         downloader: CatalogDownloader,
+        updateChecker: CatalogUpdateChecker? = null,
         random: Random = Random.Default,
         sparseMatchCap: Int = SPARSE_MATCH_CAP
     ) : this(
@@ -46,6 +49,7 @@ class PuzzleRepository(
         progressDao = progressDao,
         preferencesStore = preferencesStore,
         downloader = downloader,
+        updateChecker = updateChecker,
         random = random,
         sparseMatchCap = sparseMatchCap
     )
@@ -101,6 +105,42 @@ class PuzzleRepository(
 
     /** Serialises rating updates; see [applyRatingUpdate]. */
     private val ratingMutex = Mutex()
+
+    /** Coalesces concurrent catalog update checks. */
+    private val updateCheckMutex = Mutex()
+    private var lastForcedCheckAtMs = 0L
+
+    /**
+     * Checks GitHub Releases (`catalog_v7.json`, ~300 bytes) for a newer prebuilt catalog and
+     * persists the result so the UI can show an accurate update banner/badge.
+     *
+     * Runs silently and returns `false` if offline, if no catalog is installed yet, or if a recent
+     * check already happened (within 24h for automatic checks, or 60s for forced Library checks).
+     */
+    suspend fun checkForCatalogUpdate(
+        force: Boolean = false,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val checker = updateChecker ?: return false
+        return updateCheckMutex.withLock {
+            if (!catalogDb.withDao { it.hasAnyPuzzle() }) return@withLock false
+            val prefs = preferencesStore.preferencesFlow.first()
+            if (!force && !prefs.needsAutomaticUpdateCheck(nowEpochMs)) return@withLock false
+            if (force && lastForcedCheckAtMs > 0L &&
+                (nowEpochMs - lastForcedCheckAtMs) < MANUAL_UPDATE_CHECK_COOLDOWN_MS
+            ) {
+                return@withLock false
+            }
+            val manifest = checker.fetchLatestManifest() ?: return@withLock false
+            if (force) lastForcedCheckAtMs = nowEpochMs
+            preferencesStore.recordRemoteCatalogCheck(
+                remoteSha256 = manifest.sha256,
+                remoteBuiltAtEpochMs = manifest.builtAtEpochMs,
+                checkedAtEpochMs = nowEpochMs
+            )
+            true
+        }
+    }
 
     /** Rebuilds the per-theme counts if no complete import wrote them for the current catalog. */
     suspend fun ensureThemeCounts() = themeCountsMutex.withLock {
@@ -350,14 +390,16 @@ class PuzzleRepository(
         isRefresh: Boolean,
         onProgress: suspend (DownloadProgress) -> Unit
     ): Int {
+        var alreadyUpToDate = false
         val imported = try {
             downloader.downloadFullDatabase(isRefresh = isRefresh) { progress ->
+                if (progress.alreadyUpToDate) alreadyUpToDate = true
                 onProgress(progress)
             }
         } finally {
             catalogSizeChanges.update { it + 1 }
         }
-        if (imported > 0) {
+        if (imported > 0 && !alreadyUpToDate) {
             preferencesStore.setLastDownloadedAt(System.currentTimeMillis())
         }
         return imported
@@ -385,5 +427,8 @@ class PuzzleRepository(
 
         /** The rating chart draws at most this many points, however long the history grows. */
         const val MAX_CHART_POINTS = 200
+
+        /** Minimum gap between forced checks triggered by switching to the Library tab. */
+        const val MANUAL_UPDATE_CHECK_COOLDOWN_MS = 60_000L
     }
 }

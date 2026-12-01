@@ -271,7 +271,7 @@ class MainViewModel(
         _refreshBannerDismissed,
         downloadProgress
     ) { prefs, dbStats, dismissed, dl ->
-        !dismissed && !dl.isRunning && dbStats.totalCount > 0 && prefs.isRefreshDue()
+        !dismissed && !dl.isRunning && dbStats.totalCount > 0 && prefs.shouldSuggestRefresh()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     private var puzzleTransitionJob: Job? = null
@@ -302,11 +302,18 @@ class MainViewModel(
                 .distinctUntilChanged()
                 .collectLatest { stale -> if (stale) repository.ensureThemeCounts() }
         }
+        // Checks GitHub Releases at most once every 24h for a newer prebuilt catalog (silent offline).
+        viewModelScope.launch {
+            repository.checkForCatalogUpdate(force = false)
+        }
     }
 
     fun selectDestination(destination: AppDestination) {
         _selectedDestination.value = destination
         savedState[KEY_DESTINATION] = destination.name
+        if (destination == AppDestination.LIBRARY) {
+            viewModelScope.launch { repository.checkForCatalogUpdate(force = true) }
+        }
     }
 
     /** After the process was killed: starts the puzzle that was on the board over again. */

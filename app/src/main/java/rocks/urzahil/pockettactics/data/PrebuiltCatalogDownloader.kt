@@ -34,6 +34,15 @@ class PrebuiltUnavailableException(message: String, cause: Throwable? = null) : 
 /** Thrown when the device lacks enough free storage; retrying via CSV fallback will not help. */
 class InsufficientStorageException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
+/** Checks GitHub Releases (`catalog_v7.json`) for the latest available prebuilt catalog. */
+interface CatalogUpdateChecker {
+    /**
+     * Fetches the latest compatible manifest from GitHub Releases, or returns `null` silently if
+     * offline, unreachable, or incompatible with this app's schema version.
+     */
+    suspend fun fetchLatestManifest(): PrebuiltCatalogManifest?
+}
+
 /**
  * Metadata published alongside the prebuilt SQLite catalog (`catalog_v7.json`).
  */
@@ -44,7 +53,8 @@ data class PrebuiltCatalogManifest(
     val compressedBytes: Long,
     val uncompressedBytes: Long,
     val puzzleCount: Int,
-    val assetName: String = PrebuiltCatalogDownloader.DEFAULT_ASSET_NAME
+    val assetName: String = PrebuiltCatalogDownloader.DEFAULT_ASSET_NAME,
+    val builtAtEpochMs: Long = 0L
 )
 
 /**
@@ -91,8 +101,12 @@ class PrebuiltCatalogDownloader(
     private val retryDelayMs: (attempt: Int) -> Long = { attempt -> minOf(2_000L shl (attempt - 1), 30_000L) },
     //noinspection UsableSpace
     private val freeSpace: (File) -> Long = { it.usableSpace },
+    /** SHA-256 of the currently installed prebuilt catalog, so a refresh skips identical builds. */
+    private val installedSha256: suspend () -> String = { "" },
+    /** Persists the installed manifest metadata once installation or up-to-date check succeeds. */
+    private val onManifestInstalled: suspend (PrebuiltCatalogManifest) -> Unit = {},
     private val log: (String) -> Unit = {}
-) : CatalogDownloader {
+) : CatalogDownloader, CatalogUpdateChecker {
 
     companion object {
         const val DEFAULT_RELEASE_TAG = "catalog-v${AppDatabase.SCHEMA_VERSION}"
@@ -142,6 +156,7 @@ class PrebuiltCatalogDownloader(
             val identityHash = strings["identityHash"].orEmpty()
             val assetName = strings["assetName"]?.takeIf { it.isNotBlank() && '/' !in it && '\\' !in it }
                 ?: DEFAULT_ASSET_NAME
+            val builtAtEpochMs = numbers["builtAtEpochMs"]?.takeIf { it > 0L } ?: 0L
 
             return PrebuiltCatalogManifest(
                 schemaVersion = schemaVersion,
@@ -150,7 +165,8 @@ class PrebuiltCatalogDownloader(
                 compressedBytes = compressedBytes,
                 uncompressedBytes = uncompressedBytes,
                 puzzleCount = puzzleCount,
-                assetName = assetName
+                assetName = assetName,
+                builtAtEpochMs = builtAtEpochMs
             )
         }
     }
@@ -165,6 +181,14 @@ class PrebuiltCatalogDownloader(
         val completedAtMs: Long = 0L
     )
 
+    override suspend fun fetchLatestManifest(): PrebuiltCatalogManifest? = withContext(Dispatchers.IO) {
+        try {
+            fetchManifest().takeIf { it.schemaVersion == expectedSchemaVersion }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     override suspend fun downloadFullDatabase(
         isRefresh: Boolean,
         onProgress: suspend (DownloadProgress) -> Unit
@@ -175,6 +199,27 @@ class PrebuiltCatalogDownloader(
             throw PrebuiltUnavailableException(
                 "Prebuilt catalog schema v${manifest.schemaVersion} does not match app schema v$expectedSchemaVersion."
             )
+        }
+
+        // Skip re-downloading hundreds of megabytes if the phone already holds this exact build.
+        if (isRefresh &&
+            manifest.sha256.equals(installedSha256(), ignoreCase = true) &&
+            catalogDb.withDao { it.hasAnyPuzzle() }
+        ) {
+            val count = catalogDb.withDao { it.countPuzzles() }.takeIf { it > 0 } ?: manifest.puzzleCount
+            onManifestInstalled(manifest)
+            onProgress(
+                DownloadProgress(
+                    isRunning = true,
+                    puzzlesImported = count,
+                    compressedBytesRead = manifest.compressedBytes,
+                    totalCompressedBytes = manifest.compressedBytes,
+                    statusText = "Already up to date.",
+                    alreadyUpToDate = true
+                )
+            )
+            log("Prebuilt catalog is already up to date (sha256=${manifest.sha256.take(12)}…, $count puzzles).")
+            return@withContext count
         }
 
         val assetUrl = "${releaseBaseUrl.trimEnd('/')}/${manifest.assetName}"
@@ -253,6 +298,7 @@ class PrebuiltCatalogDownloader(
         }
 
         deleteArchive()
+        onManifestInstalled(manifest)
         onProgress(
             DownloadProgress(
                 isRunning = true,

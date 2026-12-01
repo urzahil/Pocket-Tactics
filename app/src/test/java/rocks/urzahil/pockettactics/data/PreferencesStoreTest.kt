@@ -5,6 +5,8 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -91,5 +93,45 @@ class PreferencesStoreTest {
         val prefs = store.preferencesFlow.first()
         assertEquals(emptySet<String>(), prefs.selectedThemes)
         assertEquals(1000, prefs.minRating)
+    }
+
+    @Test
+    fun `remote catalog check drives refresh suggestion and falls back to 30-day rule when unchecked`() = runTest {
+        val store = testPreferencesStore(backgroundScope, tmp.root)
+        val day0 = 1_700_000_000_000L
+        val day1 = day0 + UserPreferences.ONE_DAY_MS
+        val day35 = day0 + 35L * UserPreferences.ONE_DAY_MS
+        val shaV1 = "a".repeat(64)
+        val shaV2 = "b".repeat(64)
+
+        store.setLastDownloadedAt(day0)
+        // Before any GitHub check: falls back to the 30-day timer.
+        var prefs = store.preferencesFlow.first()
+        assertFalse(prefs.hasRemoteCatalogUpdate())
+        assertFalse(prefs.shouldSuggestRefresh(day1))
+        assertTrue(prefs.shouldSuggestRefresh(day35))
+
+        // After installing prebuilt v1: remote matches installed, so no nag even after 35 days.
+        store.recordInstalledPrebuiltCatalog(shaV1, builtAtEpochMs = day0, checkedAtEpochMs = day0)
+        prefs = store.preferencesFlow.first()
+        assertEquals(shaV1, store.getInstalledCatalogSha256())
+        assertFalse(prefs.hasRemoteCatalogUpdate())
+        assertFalse(prefs.shouldSuggestRefresh(day35))
+        assertFalse(prefs.needsAutomaticUpdateCheck(day0 + UserPreferences.ONE_DAY_MS - 1L))
+        assertTrue(prefs.needsAutomaticUpdateCheck(day1))
+
+        // Newer catalog appears on GitHub: suggest refresh immediately even on day 1.
+        store.recordRemoteCatalogCheck(shaV2, remoteBuiltAtEpochMs = day1, checkedAtEpochMs = day1)
+        prefs = store.preferencesFlow.first()
+        assertTrue(prefs.hasRemoteCatalogUpdate())
+        assertTrue(prefs.shouldSuggestRefresh(day1))
+
+        // Direct CSV import clears prebuilt SHA; compares build timestamp against lastDownloadedAt.
+        store.clearInstalledPrebuiltCatalog()
+        store.setLastDownloadedAt(day1 + 1000L)
+        prefs = store.preferencesFlow.first()
+        assertEquals("", prefs.installedCatalogSha256)
+        assertFalse("remote build is older than the CSV import", prefs.hasRemoteCatalogUpdate())
+        assertFalse(prefs.shouldSuggestRefresh(day1 + 1000L))
     }
 }
