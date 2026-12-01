@@ -24,9 +24,16 @@ class PuzzleDaoTest {
     fun tearDown() = db.close()
 
     private suspend fun insert(importId: Long, vararg rows: String) {
-        val parsed = rows.map { SamplePuzzles.parse(it, importId) }
-        dao.insertBatchWithThemes(parsed.map { it.first }, parsed.flatMap { it.second })
+        SamplePuzzles.insert(dao, importId, *rows)
     }
+
+    private suspend fun maskOf(vararg themes: String): ThemeBits.Mask {
+        val entries = dao.getThemeDictByNames(themes.toList())
+        return ThemeBits.maskOf(entries.map { it.bitIndex })
+    }
+
+    private suspend fun idsOf(vararg themes: String): List<Int> =
+        dao.getThemeDictByNames(themes.toList()).map { it.bitIndex }
 
     @Test
     fun `marking puzzles solved in chunks flags every listed puzzle that is in the catalog`() = runTest {
@@ -42,18 +49,7 @@ class PuzzleDaoTest {
     }
 
     @Test
-    fun `a batch written without replacing themes keeps the rows' earlier themes`() = runTest {
-        insert(1L, SamplePuzzles.ENDGAME_ROW)
-        val retagged = SamplePuzzles.parse(SamplePuzzles.ENDGAME_ROW.replace("advantage endgame short", "crushing"))
-
-        dao.insertBatchWithThemes(listOf(retagged.first), retagged.second, replaceThemes = false)
-
-        assertEquals(4, dao.countThemeRowsCapped(listOf("advantage", "endgame", "short", "crushing"), 10))
-        assertTrue(dao.hasAnyPuzzle())
-    }
-
-    @Test
-    fun `re-importing a puzzle replaces its themes`() = runTest {
+    fun `re-importing a puzzle replaces its theme mask`() = runTest {
         insert(1L, SamplePuzzles.ENDGAME_ROW)
         val retagged = SamplePuzzles.ENDGAME_ROW.replace("advantage endgame short", "crushing endgame")
         insert(2L, retagged)
@@ -61,10 +57,12 @@ class PuzzleDaoTest {
 
         val themes = dao.observeThemeCounts(0, 4000).first().map { it.theme }.toSet()
         assertEquals(setOf("crushing", "endgame"), themes)
+        val advMask = maskOf("advantage")
+        assertEquals(0, dao.observeMatchingUnsolvedCountByThemeMask(advMask.lo, advMask.hi, 0, 4000).first())
     }
 
     @Test
-    fun `prune removes only puzzles from other imports and their themes`() = runTest {
+    fun `prune removes only puzzles from other imports`() = runTest {
         insert(1L, SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW)
         insert(2L, SamplePuzzles.ENDGAME_ROW, SamplePuzzles.FORK_ROW)
 
@@ -93,12 +91,14 @@ class PuzzleDaoTest {
         assertNull(dao.findFirstUnsolvedPuzzle(first, last, 1300, 1400, listOf("0008Q")))
         assertNull(dao.findFirstUnsolvedPuzzle(first, first + 1, 1300, 1400, listOf("")))
 
-        assertEquals("0008Q", dao.findFirstUnsolvedPuzzleByThemes(first, last, listOf("fork"), 0, 4000, listOf(""))?.id)
-        assertEquals("0000D", dao.findFirstUnsolvedPuzzleByThemes(first, last, listOf("short", "pin"), 0, 4000, listOf(""))?.id)
-        assertNull(dao.findFirstUnsolvedPuzzleByThemes(first, last, listOf("fork"), 1400, 4000, listOf("")))
+        val forkMask = maskOf("fork")
+        val shortPinMask = maskOf("short", "pin")
+        assertEquals("0008Q", dao.findFirstUnsolvedPuzzleByThemeMask(first, last, forkMask.lo, forkMask.hi, 0, 4000, listOf(""))?.id)
+        assertEquals("0000D", dao.findFirstUnsolvedPuzzleByThemeMask(first, last, shortPinMask.lo, shortPinMask.hi, 0, 4000, listOf(""))?.id)
+        assertNull(dao.findFirstUnsolvedPuzzleByThemeMask(first, last, forkMask.lo, forkMask.hi, 1400, 4000, listOf("")))
 
         dao.markPuzzleFlagSolved("0008Q")
-        assertNull(dao.findFirstUnsolvedPuzzleByThemes(first, last, listOf("fork"), 0, 4000, listOf("")))
+        assertNull(dao.findFirstUnsolvedPuzzleByThemeMask(first, last, forkMask.lo, forkMask.hi, 0, 4000, listOf("")))
         assertNotNull(dao.findFirstUnsolvedPuzzle(first, last, 0, 4000, listOf("")))
     }
 
@@ -108,27 +108,35 @@ class PuzzleDaoTest {
     }
 
     @Test
-    fun `rating extremes follow the catalog`() = runTest {
+    fun `rating extremes follow the catalog across solved and unsolved rows`() = runTest {
         assertEquals(RatingExtremes(null, null), dao.observeRatingExtremes().first())
 
         insert(1L, SamplePuzzles.MATE_ROW, SamplePuzzles.withRating("LOW", 399), SamplePuzzles.withRating("TOP", 3330))
+        assertEquals(RatingExtremes(399, 3330), dao.observeRatingExtremes().first())
+
+        // Solving the lowest puzzle must keep it in the overall extremes.
+        dao.markPuzzleFlagSolved("LOW")
         assertEquals(RatingExtremes(399, 3330), dao.observeRatingExtremes().first())
     }
 
     @Test
     fun `matching counts count each puzzle once across several themes`() = runTest {
         insert(1L, SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW, SamplePuzzles.FORK_ROW)
+        val mask = maskOf("advantage", "short")
 
         assertEquals(
             2,
-            dao.observeMatchingUnsolvedCountByThemes(listOf("advantage", "short"), 0, 4000).first()
+            dao.observeMatchingUnsolvedCountByThemeMask(mask.lo, mask.hi, 0, 4000).first()
         )
         assertEquals(2, dao.observeMatchingUnsolvedCount(1300, 1600).first())
     }
 
     @Test
-    fun `the index-driven lookups for sparse filters agree with the rowid walk`() = runTest {
+    fun `the index-driven lookups for sparse filters and rare themes agree with the rowid walk`() = runTest {
         insert(1L, SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW, SamplePuzzles.FORK_ROW)
+        val allBits = dao.getAllThemeDict().map { it.bitIndex }
+        dao.rebuildRareThemes(allBits)
+
         val range = dao.getRowIdRange()
         val first = requireNotNull(range.lowest)
         val last = requireNotNull(range.highest)
@@ -136,30 +144,32 @@ class PuzzleDaoTest {
         assertEquals(3, dao.countUnsolvedInRatingCapped(0, 4000, 10))
         assertEquals(2, dao.countUnsolvedInRatingCapped(0, 4000, 2))
         assertEquals(0, dao.countUnsolvedInRatingCapped(3000, 4000, 10))
-        // advantage appears on two puzzles, fork on one.
-        assertEquals(3, dao.countThemeRowsCapped(listOf("advantage", "fork"), 10))
-        assertEquals(0, dao.countThemeRowsCapped(listOf("zugzwang"), 10))
 
         assertEquals("00008", dao.findFirstUnsolvedInSparseRating(first, last, 0, 4000, listOf(""))?.id)
         assertEquals("0000D", dao.findFirstUnsolvedInSparseRating(first + 1, last, 0, 4000, listOf(""))?.id)
         assertEquals("0008Q", dao.findFirstUnsolvedInSparseRating(first, last, 1300, 1400, listOf(""))?.id)
         assertNull(dao.findFirstUnsolvedInSparseRating(first, last, 1300, 1400, listOf("0008Q")))
 
-        assertEquals("0000D", dao.findFirstUnsolvedInSparseRatingByThemes(first, last, listOf("short"), 0, 4000, listOf(""))?.id)
-        assertNull(dao.findFirstUnsolvedInSparseRatingByThemes(first, last, listOf("fork"), 1400, 4000, listOf("")))
+        val shortMask = maskOf("short")
+        val forkMask = maskOf("fork")
+        assertEquals("0000D", dao.findFirstUnsolvedInSparseRatingByThemeMask(first, last, shortMask.lo, shortMask.hi, 0, 4000, listOf(""))?.id)
+        assertNull(dao.findFirstUnsolvedInSparseRatingByThemeMask(first, last, forkMask.lo, forkMask.hi, 1400, 4000, listOf("")))
 
-        assertEquals("0000D", dao.findFirstUnsolvedWithRareThemes(first, last, listOf("advantage", "fork"), 0, 4000, listOf(""))?.id)
-        assertEquals("0008Q", dao.findFirstUnsolvedWithRareThemes(first + 2, last, listOf("advantage"), 0, 4000, listOf(""))?.id)
-        assertEquals("0008Q", dao.findFirstUnsolvedWithRareThemes(first, last, listOf("advantage"), 0, 4000, listOf("0000D"))?.id)
-        assertNull(dao.findFirstUnsolvedWithRareThemes(first, last, listOf("advantage"), 1600, 4000, listOf("")))
+        val advForkIds = idsOf("advantage", "fork")
+        val advIds = idsOf("advantage")
+        val forkIds = idsOf("fork")
+        assertEquals("0000D", dao.findFirstUnsolvedWithRareThemes(first, last, advForkIds, 0, 4000, listOf(""))?.id)
+        assertEquals("0008Q", dao.findFirstUnsolvedWithRareThemes(first + 2, last, advIds, 0, 4000, listOf(""))?.id)
+        assertEquals("0008Q", dao.findFirstUnsolvedWithRareThemes(first, last, advIds, 0, 4000, listOf("0000D"))?.id)
+        assertNull(dao.findFirstUnsolvedWithRareThemes(first, last, advIds, 1600, 4000, listOf("")))
 
         dao.markPuzzleFlagSolved("0008Q")
-        assertNull(dao.findFirstUnsolvedWithRareThemes(first, last, listOf("fork"), 0, 4000, listOf("")))
+        assertNull(dao.findFirstUnsolvedWithRareThemes(first, last, forkIds, 0, 4000, listOf("")))
         assertNull(dao.findFirstUnsolvedInSparseRating(first, last, 1300, 1400, listOf("")))
     }
 
     @Test
-    fun `theme counts sum a rating range, follow solves and go stale when an import starts`() = runTest {
+    fun `theme counts sum a rating range, follow solves via bitmask trigger and go stale when an import starts`() = runTest {
         insert(1L, SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW, SamplePuzzles.FORK_ROW)
         assertFalse("never built", dao.themeCountsReady())
 
@@ -171,10 +181,11 @@ class PuzzleDaoTest {
         assertEquals(2, all["advantage"])
         assertEquals(1, all["fork"])
         assertEquals(1, all["crushing"])
+        assertEquals(2, dao.observeMatchingUnsolvedCountForTheme("advantage", 0, 4000).first())
         val low = dao.observeThemeCounts(1300, 1400).first().associate { it.theme to it.unsolvedCount }
         assertEquals(mapOf("advantage" to 1, "rookEndgame" to 1, "fork" to 1, "short" to 1), low)
 
-        // The trigger takes a solved puzzle out of every theme it has, at its rating.
+        // The trigger takes a solved puzzle out of every theme in its bitmask, at its rating.
         dao.markPuzzleFlagSolved("0008Q")
         val afterSolve = dao.observeThemeCounts(0, 4000).first().associate { it.theme to it.unsolvedCount }
         assertEquals(1, afterSolve["advantage"])

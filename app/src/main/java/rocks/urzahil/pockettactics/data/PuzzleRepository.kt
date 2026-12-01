@@ -1,10 +1,14 @@
 package rocks.urzahil.pockettactics.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -12,14 +16,43 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.random.Random
 
+/** Downloads and installs the offline puzzle catalog (either prebuilt SQLite or direct CSV). */
+interface CatalogDownloader {
+    suspend fun downloadFullDatabase(
+        isRefresh: Boolean,
+        onProgress: suspend (DownloadProgress) -> Unit
+    ): Int
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
 class PuzzleRepository(
-    private val puzzleDao: PuzzleDao,
+    private val catalogDb: CatalogDatabase,
     private val progressDao: ProgressDao,
     private val preferencesStore: PreferencesStore,
-    private val downloader: LichessDownloader,
+    private val downloader: CatalogDownloader,
     private val random: Random = Random.Default,
     private val sparseMatchCap: Int = SPARSE_MATCH_CAP
 ) {
+    /** Convenience constructor for unit tests operating on a fixed [PuzzleDao]. */
+    constructor(
+        puzzleDao: PuzzleDao,
+        progressDao: ProgressDao,
+        preferencesStore: PreferencesStore,
+        downloader: CatalogDownloader,
+        random: Random = Random.Default,
+        sparseMatchCap: Int = SPARSE_MATCH_CAP
+    ) : this(
+        catalogDb = CatalogDatabase.fixed(puzzleDao),
+        progressDao = progressDao,
+        preferencesStore = preferencesStore,
+        downloader = downloader,
+        random = random,
+        sparseMatchCap = sparseMatchCap
+    )
+
+    private fun <T> withDaoFlow(block: (PuzzleDao) -> Flow<T>): Flow<T> =
+        catalogDb.daoFlow.flatMapLatest { dao -> if (dao == null) emptyFlow() else block(dao) }
+
     /**
      * Bumped when an import may have changed how many puzzles the catalog holds. Counting every
      * puzzle reads the whole table, so the total is recounted only then, not after every solve or
@@ -27,15 +60,17 @@ class PuzzleRepository(
      */
     private val catalogSizeChanges = MutableStateFlow(0)
 
-    val statsFlow: Flow<DatabaseStats> = combine(
-        catalogSizeChanges.map { puzzleDao.countPuzzles() },
-        puzzleDao.observeSolvedCount()
-    ) { total, solved ->
-        DatabaseStats(
-            totalCount = total,
-            unsolvedCount = (total - solved).coerceAtLeast(0),
-            solvedCount = solved
-        )
+    val statsFlow: Flow<DatabaseStats> = withDaoFlow { dao ->
+        combine(
+            catalogSizeChanges.map { dao.countPuzzles() },
+            dao.observeSolvedCount()
+        ) { total, solved ->
+            DatabaseStats(
+                totalCount = total,
+                unsolvedCount = (total - solved).coerceAtLeast(0),
+                solvedCount = solved
+            )
+        }
     }
     val solvedHistoryCountFlow: Flow<Int> = progressDao.observeSolvedCount()
     val preferencesFlow: Flow<UserPreferences> = preferencesStore.preferencesFlow
@@ -47,20 +82,20 @@ class PuzzleRepository(
         .map { steps -> RatingCurve.of(steps, MAX_CHART_POINTS) }
         .flowOn(Dispatchers.Default)
     val themePerformanceFlow: Flow<List<ThemePerformanceStats>> = progressDao.observeThemePerformance()
-    val ratingBoundsFlow: Flow<RatingBounds> = puzzleDao.observeRatingExtremes()
+    val ratingBoundsFlow: Flow<RatingBounds> = withDaoFlow { it.observeRatingExtremes() }
         .map { RatingBounds.fromCatalog(it.lowest, it.highest) }
         .distinctUntilChanged()
 
     /** Whether the catalog holds any puzzle; answers at once, unlike counting them. */
-    val hasCatalogFlow: Flow<Boolean> = puzzleDao.observeHasAnyPuzzle().distinctUntilChanged()
+    val hasCatalogFlow: Flow<Boolean> = withDaoFlow { it.observeHasAnyPuzzle() }.distinctUntilChanged()
 
-    val hasUnsolvedFlow: Flow<Boolean> = puzzleDao.observeHasUnsolved().distinctUntilChanged()
+    val hasUnsolvedFlow: Flow<Boolean> = withDaoFlow { it.observeHasUnsolved() }.distinctUntilChanged()
 
     /** Whether [observeThemeCounts] is current; while not, [ensureThemeCounts] brings it up to date. */
-    val themeCountsReadyFlow: Flow<Boolean> = puzzleDao.observeThemeCountsReady().distinctUntilChanged()
+    val themeCountsReadyFlow: Flow<Boolean> = withDaoFlow { it.observeThemeCountsReady() }.distinctUntilChanged()
 
     fun observeThemeCounts(minRating: Int, maxRating: Int): Flow<List<ThemeCount>> =
-        puzzleDao.observeThemeCounts(minRating, maxRating)
+        withDaoFlow { it.observeThemeCounts(minRating, maxRating) }
 
     private val themeCountsMutex = Mutex()
 
@@ -69,18 +104,44 @@ class PuzzleRepository(
 
     /** Rebuilds the per-theme counts if no complete import wrote them for the current catalog. */
     suspend fun ensureThemeCounts() = themeCountsMutex.withLock {
-        if (!puzzleDao.themeCountsReady()) ThemeCountsBuilder(puzzleDao).rebuild()
+        catalogDb.withDao { dao ->
+            if (!dao.themeCountsReady()) ThemeCountsBuilder(dao).rebuild()
+        }
     }
 
     fun observeMatchingUnsolvedCount(
         themes: Set<String>,
         minRating: Int,
         maxRating: Int
-    ): Flow<Int> {
-        return if (themes.isEmpty()) {
-            puzzleDao.observeMatchingUnsolvedCount(minRating, maxRating)
+    ): Flow<Int> = withDaoFlow { dao ->
+        when {
+            themes.isEmpty() -> dao.observeMatchingUnsolvedCount(minRating, maxRating)
+            themes.size == 1 -> {
+                val singleTheme = themes.first()
+                dao.observeThemeCountsReady().flatMapLatest { ready ->
+                    if (ready) {
+                        dao.observeMatchingUnsolvedCountForTheme(singleTheme, minRating, maxRating)
+                    } else {
+                        observeMatchingByThemeMask(dao, themes, minRating, maxRating)
+                    }
+                }
+            }
+            else -> observeMatchingByThemeMask(dao, themes, minRating, maxRating)
+        }
+    }
+
+    private fun observeMatchingByThemeMask(
+        dao: PuzzleDao,
+        themes: Set<String>,
+        minRating: Int,
+        maxRating: Int
+    ): Flow<Int> = dao.observeThemeDict().flatMapLatest { dict ->
+        val bits = dict.asSequence().filter { it.theme in themes }.map { it.bitIndex }.toList()
+        val mask = ThemeBits.maskOf(bits)
+        if (mask.isEmpty) {
+            flowOf(0)
         } else {
-            puzzleDao.observeMatchingUnsolvedCountByThemes(themes.toList(), minRating, maxRating)
+            dao.observeMatchingUnsolvedCountByThemeMask(mask.lo, mask.hi, minRating, maxRating)
         }
     }
 
@@ -97,50 +158,51 @@ class PuzzleRepository(
         maxRating: Int,
         excludeId: String,
         skipIds: Set<String> = emptySet()
-    ): PuzzleEntity? {
-        val range = puzzleDao.getRowIdRange()
-        val lowest = range.lowest ?: return null
-        val highest = range.highest ?: return null
+    ): PuzzleEntity? = catalogDb.withDao { dao ->
+        val range = dao.getRowIdRange()
+        val lowest = range.lowest ?: return@withDao null
+        val highest = range.highest ?: return@withDao null
         val pivot = random.nextLong(lowest, highest + 1)
         val themeList = themes.toList()
         val excludeIds = (skipIds + excludeId).toList()
 
-        // Walking rowids is quick only when matches are dense; for a narrow rating band or a rare
-        // theme it would read most of the catalog, so those start from an index instead.
-        val ratingMatches = puzzleDao.countUnsolvedInRatingCapped(minRating, maxRating, sparseMatchCap)
-        if (ratingMatches == 0) return null
-        val themeRows = if (themeList.isEmpty() || ratingMatches < sparseMatchCap) {
-            -1
-        } else {
-            puzzleDao.countThemeRowsCapped(themeList, sparseMatchCap)
-        }
-        if (themeRows == 0) return null
+        // Walking rowids is quick only when matches are dense; for a narrow rating band or rare
+        // themes it would read most of the catalog, so those start from an index instead.
+        val ratingMatches = dao.countUnsolvedInRatingCapped(minRating, maxRating, sparseMatchCap)
+        if (ratingMatches == 0) return@withDao null
+
+        val dictEntries = if (themeList.isEmpty()) emptyList() else dao.getThemeDictByNames(themeList)
+        if (themeList.isNotEmpty() && dictEntries.isEmpty()) return@withDao null
+
+        val mask = ThemeBits.maskOf(dictEntries.map { it.bitIndex })
+        val allRare = dictEntries.isNotEmpty() && dictEntries.all { it.isRare }
+        val rareThemeIds = if (allRare) dictEntries.map { it.bitIndex } else emptyList()
 
         suspend fun firstMatch(fromRowId: Long, toRowId: Long): PuzzleEntity? = when {
             ratingMatches < sparseMatchCap && themeList.isEmpty() ->
-                puzzleDao.findFirstUnsolvedInSparseRating(fromRowId, toRowId, minRating, maxRating, excludeIds)
+                dao.findFirstUnsolvedInSparseRating(fromRowId, toRowId, minRating, maxRating, excludeIds)
             ratingMatches < sparseMatchCap ->
-                puzzleDao.findFirstUnsolvedInSparseRatingByThemes(
-                    fromRowId, toRowId, themeList, minRating, maxRating, excludeIds
+                dao.findFirstUnsolvedInSparseRatingByThemeMask(
+                    fromRowId, toRowId, mask.lo, mask.hi, minRating, maxRating, excludeIds
                 )
             themeList.isEmpty() ->
-                puzzleDao.findFirstUnsolvedPuzzle(fromRowId, toRowId, minRating, maxRating, excludeIds)
-            themeRows < sparseMatchCap ->
-                puzzleDao.findFirstUnsolvedWithRareThemes(
-                    fromRowId, toRowId, themeList, minRating, maxRating, excludeIds
+                dao.findFirstUnsolvedPuzzle(fromRowId, toRowId, minRating, maxRating, excludeIds)
+            allRare ->
+                dao.findFirstUnsolvedWithRareThemes(
+                    fromRowId, toRowId, rareThemeIds, minRating, maxRating, excludeIds
                 )
             else ->
-                puzzleDao.findFirstUnsolvedPuzzleByThemes(
-                    fromRowId, toRowId, themeList, minRating, maxRating, excludeIds
+                dao.findFirstUnsolvedPuzzleByThemeMask(
+                    fromRowId, toRowId, mask.lo, mask.hi, minRating, maxRating, excludeIds
                 )
         }
 
-        firstMatch(pivot, highest)?.let { return it }
-        if (pivot > lowest) firstMatch(lowest, pivot - 1)?.let { return it }
+        firstMatch(pivot, highest)?.let { return@withDao it }
+        if (pivot > lowest) firstMatch(lowest, pivot - 1)?.let { return@withDao it }
 
         // Nothing else matches; the excluded puzzle may still be the one left.
-        if (excludeId.isEmpty() || excludeId in skipIds) return null
-        return puzzleDao.getPuzzleById(excludeId)?.takeIf { puzzle ->
+        if (excludeId.isEmpty() || excludeId in skipIds) return@withDao null
+        dao.getPuzzleById(excludeId)?.takeIf { puzzle ->
             !puzzle.isSolved &&
                 puzzle.rating in minRating..maxRating &&
                 (themeList.isEmpty() || puzzle.themeList().any { it in themes })
@@ -229,10 +291,11 @@ class PuzzleRepository(
                 rating = puzzle.rating
             )
         )
-        puzzleDao.markPuzzleFlagSolved(puzzle.id)
+        catalogDb.withDao { it.markPuzzleFlagSolved(puzzle.id) }
     }
 
-    suspend fun getPuzzleById(puzzleId: String): PuzzleEntity? = puzzleDao.getPuzzleById(puzzleId)
+    suspend fun getPuzzleById(puzzleId: String): PuzzleEntity? =
+        catalogDb.withDao { it.getPuzzleById(puzzleId) }
 
     /** Rates one attempt at [puzzle], unless it was rated before. */
     private suspend fun applyRatingUpdate(
@@ -287,14 +350,8 @@ class PuzzleRepository(
         isRefresh: Boolean,
         onProgress: suspend (DownloadProgress) -> Unit
     ): Int {
-        var lastRecountMs = 0L
         val imported = try {
             downloader.downloadFullDatabase(isRefresh = isRefresh) { progress ->
-                val now = System.currentTimeMillis()
-                if (progress.isImporting && now - lastRecountMs >= CATALOG_RECOUNT_INTERVAL_MS) {
-                    lastRecountMs = now
-                    catalogSizeChanges.update { it + 1 }
-                }
                 onProgress(progress)
             }
         } finally {
@@ -311,15 +368,12 @@ class PuzzleRepository(
      * downloaded, but an interrupted refresh leaves the refresh reminder as it was.
      */
     suspend fun recordPartialDownload() {
-        if (puzzleDao.hasUnsolved()) {
+        if (catalogDb.withDao { it.hasUnsolved() }) {
             preferencesStore.setLastDownloadedAtIfUnset(System.currentTimeMillis())
         }
     }
 
     companion object {
-        /** How often the catalog's total is recounted while an import is adding puzzles. */
-        const val CATALOG_RECOUNT_INTERVAL_MS = 15_000L
-
         /**
          * Below this many matches a filter counts as sparse. A rowid walk then reads about
          * catalog size / matches rows per pick, over 300 for 6 million puzzles; an index lookup

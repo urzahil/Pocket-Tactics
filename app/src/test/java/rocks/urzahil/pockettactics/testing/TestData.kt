@@ -14,8 +14,9 @@ import rocks.urzahil.pockettactics.data.AppDatabase
 import rocks.urzahil.pockettactics.data.LichessCsvParser
 import rocks.urzahil.pockettactics.data.PreferencesStore
 import rocks.urzahil.pockettactics.data.ProgressDatabase
+import rocks.urzahil.pockettactics.data.PuzzleDao
 import rocks.urzahil.pockettactics.data.PuzzleEntity
-import rocks.urzahil.pockettactics.data.PuzzleThemeEntity
+import rocks.urzahil.pockettactics.data.ThemeBitEncoder
 import java.io.File
 import kotlin.coroutines.CoroutineContext
 
@@ -39,8 +40,19 @@ object SamplePuzzles {
     fun withRating(id: String, rating: Int): String =
         ENDGAME_ROW.replaceFirst("0000D,", "$id,").replaceFirst(",1501,", ",$rating,")
 
-    fun parse(row: String, importId: Long = 0L): Pair<PuzzleEntity, List<PuzzleThemeEntity>> =
-        requireNotNull(LichessCsvParser.parseLine(row, importId))
+    fun parse(
+        row: String,
+        importId: Long = 0L,
+        encoder: ThemeBitEncoder = ThemeBitEncoder.withKnownThemes()
+    ): PuzzleEntity = requireNotNull(LichessCsvParser.parseLine(row, importId, encoder))
+
+    /** Parses [rows] and inserts both the puzzles and their theme dictionary entries into [dao]. */
+    suspend fun insert(dao: PuzzleDao, importId: Long = 0L, vararg rows: String) {
+        val existing = dao.getAllThemeDict()
+        val encoder = if (existing.isEmpty()) ThemeBitEncoder.withKnownThemes() else ThemeBitEncoder(existing)
+        val parsed = rows.map { parse(it, importId, encoder) }
+        dao.insertBatch(parsed, encoder.drainNewEntries())
+    }
 
     fun csv(vararg rows: String): String = (listOf(HEADER) + rows).joinToString("\n", postfix = "\n")
 }

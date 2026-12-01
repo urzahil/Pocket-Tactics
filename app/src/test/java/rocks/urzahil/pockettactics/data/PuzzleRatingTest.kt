@@ -36,9 +36,7 @@ class PuzzleRatingTest {
     }
 
     private suspend fun repository(): PuzzleRepository {
-        val parsed = listOf(SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW, SamplePuzzles.FORK_ROW)
-            .map { SamplePuzzles.parse(it) }
-        dao.insertBatchWithThemes(parsed.map { it.first }, parsed.flatMap { it.second })
+        SamplePuzzles.insert(dao, 0L, SamplePuzzles.MATE_ROW, SamplePuzzles.ENDGAME_ROW, SamplePuzzles.FORK_ROW)
         return PuzzleRepository(
             puzzleDao = dao,
             progressDao = progressDao,

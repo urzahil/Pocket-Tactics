@@ -15,8 +15,9 @@ import kotlin.math.roundToInt
 @Entity(
     tableName = "puzzles",
     indices = [
-        Index(value = ["isSolved", "rating"]),
-        Index(value = ["rating"])
+        // Covering index for rating extremes, matching counts (single and multi-theme), and
+        // sparse-rating selection without needing a separate rating index or puzzle_themes table.
+        Index(value = ["isSolved", "rating", "themeMaskLo", "themeMaskHi"])
     ]
 )
 data class PuzzleEntity(
@@ -25,6 +26,11 @@ data class PuzzleEntity(
     val moves: String,
     val rating: Int,
     val themes: String,
+    /**
+     * Lichess game path (with the constant "https://lichess.org/" prefix stripped on import to
+     * save ~120 MB across the catalog), or a full URL from older imports. Call [fullGameUrl] when
+     * opening in a browser.
+     */
     val gameUrl: String,
     val isSolved: Boolean = false,
     /**
@@ -34,15 +40,26 @@ data class PuzzleEntity(
      */
     @ColumnInfo(defaultValue = "0") val importId: Long = 0L,
     // Columns from the Lichess CSV that nothing reads. Imports leave them at 0 and "", which
-    // SQLite stores in no payload bytes; dropping them would rewrite the multi-gigabyte table.
+    // SQLite stores in no payload bytes; dropping them would rewrite an existing table on upgrade.
     val ratingDeviation: Int = 0,
     val popularity: Int = 0,
     val nbPlays: Int = 0,
-    val openingTags: String = ""
+    val openingTags: String = "",
+    /** Bitmask of themes with bitIndex 0..61 in [ThemeDictEntity]. */
+    @ColumnInfo(defaultValue = "0") val themeMaskLo: Long = 0L,
+    /** Bitmask of themes with bitIndex 62..123 in [ThemeDictEntity]. */
+    @ColumnInfo(defaultValue = "0") val themeMaskHi: Long = 0L
 ) {
     fun moveList(): List<String> = moves.trim().split(' ').filter { it.isNotEmpty() }
 
     fun themeList(): List<String> = themes.trim().split(' ').filter { it.isNotEmpty() }
+
+    /** Reconstructs the full URL for opening the source game, handling both stripped and full URLs. */
+    fun fullGameUrl(): String = when {
+        gameUrl.isEmpty() -> ""
+        gameUrl.startsWith("https://") || gameUrl.startsWith("http://") -> gameUrl
+        else -> "$LICHESS_ORIGIN$gameUrl"
+    }
 
     /**
      * In Lichess puzzles, FEN is the position BEFORE moves[0] (the opponent's setup blunder).
@@ -56,19 +73,41 @@ data class PuzzleEntity(
 
     fun primaryThemeKey(): String =
         ThemeFormatter.sortThemesForDisplay(themeList()).firstOrNull() ?: "tactics"
+
+    companion object {
+        const val LICHESS_ORIGIN = "https://lichess.org/"
+    }
 }
 
+/**
+ * Dictionary mapping each tactical theme name to its bit position in [PuzzleEntity.themeMaskLo] /
+ * [PuzzleEntity.themeMaskHi], and noting whether the theme is rare enough to be indexed in
+ * [RarePuzzleThemeEntity]. Holds ~62 rows.
+ */
 @Entity(
-    tableName = "puzzle_themes",
-    // The primary key's index already serves lookups by puzzleId.
-    primaryKeys = ["puzzleId", "theme"],
+    tableName = "theme_dict",
     indices = [
-        Index(value = ["theme"])
+        Index(value = ["theme"], unique = true)
     ]
 )
-data class PuzzleThemeEntity(
-    val puzzleId: String,
-    val theme: String
+data class ThemeDictEntity(
+    @PrimaryKey val bitIndex: Int,
+    val theme: String,
+    @ColumnInfo(defaultValue = "0") val isRare: Boolean = false
+)
+
+/**
+ * Compact inverted index populated ONLY for rare themes (those with [ThemeDictEntity.isRare] = true,
+ * fewer than [ThemeBits.RARE_THEME_THRESHOLD] puzzles). Replaces the 24M-row `puzzle_themes` table
+ * (~1.84 GB) with a few hundred thousand two-integer rows (~10 MB).
+ */
+@Entity(
+    tableName = "rare_puzzle_themes",
+    primaryKeys = ["themeId", "puzzleRowId"]
+)
+data class RarePuzzleThemeEntity(
+    val themeId: Int,
+    val puzzleRowId: Long
 )
 
 /**

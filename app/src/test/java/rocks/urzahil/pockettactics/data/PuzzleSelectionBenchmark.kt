@@ -46,7 +46,7 @@ class PuzzleSelectionBenchmark {
      * 0.1%. "skewed" is on 10%, all rated 2500+ but for five puzzles at 1000-1100: with the dense
      * 1000-1400 band, both filters look dense on their own while their intersection is tiny.
      */
-    private fun catalog(): List<Pair<PuzzleEntity, List<PuzzleThemeEntity>>> {
+    private fun catalog(encoder: ThemeBitEncoder): List<PuzzleEntity> {
         val random = Random(42)
         var skewedInBand = 0
         return List(size) { i ->
@@ -62,6 +62,7 @@ class PuzzleSelectionBenchmark {
                 "skewed" in themes -> 2500 + random.nextInt(300)
                 else -> 600 + random.nextInt(2200)
             }
+            val mask = encoder.encode(themes)
             PuzzleEntity(
                 id = id,
                 fen = "4k3/8/8/8/8/8/8/4K3 w - - 0 1",
@@ -70,8 +71,10 @@ class PuzzleSelectionBenchmark {
                 themes = themes.joinToString(" "),
                 gameUrl = "",
                 isSolved = false,
-                importId = 1L
-            ) to themes.map { PuzzleThemeEntity(puzzleId = id, theme = it) }
+                importId = 1L,
+                themeMaskLo = mask.lo,
+                themeMaskHi = mask.hi
+            )
         }
     }
 
@@ -79,10 +82,13 @@ class PuzzleSelectionBenchmark {
 
     @Test
     fun `selection time per filter`() = runBlocking {
-        val rows = catalog()
-        rows.chunked(LichessDownloader.BATCH_SIZE).forEach { batch ->
-            dao.insertBatchWithThemes(batch.map { it.first }, batch.flatMap { it.second }, replaceThemes = false)
+        val encoder = ThemeBitEncoder()
+        val rows = catalog(encoder)
+        val dictEntries = encoder.drainNewEntries()
+        rows.chunked(LichessDownloader.BATCH_SIZE).forEachIndexed { idx, batch ->
+            dao.insertBatch(batch, if (idx == 0) dictEntries else emptyList())
         }
+        encoder.allBitIndices()["rare"]?.let { rareBit -> dao.rebuildRareThemes(listOf(rareBit)) }
         val repository = PuzzleRepository(
             puzzleDao = dao,
             progressDao = progressDb.progressDao(),
@@ -106,12 +112,12 @@ class PuzzleSelectionBenchmark {
         scenarios.forEach { report(repository, it) }
 
         // 90% solved: the unsolved rest is thinner everywhere.
-        dao.markAllSolved(rows.map { it.first.id }.filterIndexed { i, _ -> i % 10 != 0 })
+        dao.markAllSolved(rows.map { it.id }.filterIndexed { i, _ -> i % 10 != 0 })
         println("With 90% solved:")
         scenarios.forEach { report(repository, it) }
 
         // Almost exhausted: a handful of matches left in the whole catalog.
-        dao.markAllSolved(rows.map { it.first.id }.filterIndexed { i, _ -> i % 10 == 0 && i % 50_000 != 0 })
+        dao.markAllSolved(rows.map { it.id }.filterIndexed { i, _ -> i % 10 == 0 && i % 50_000 != 0 })
         println("With all but ${(size + 49_999) / 50_000} solved:")
         report(repository, Scenario("all puzzles", emptySet(), 0, 4000))
     }

@@ -1,0 +1,259 @@
+package rocks.urzahil.pockettactics.data
+
+import com.github.luben.zstd.ZstdOutputStream
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
+import okio.Buffer
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import rocks.urzahil.pockettactics.testing.FakePuzzleDao
+import rocks.urzahil.pockettactics.testing.FakeSolvedLedger
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.security.MessageDigest
+
+class PrebuiltCatalogDownloaderTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private val server = MockWebServer()
+    private val dao = FakePuzzleDao()
+    private val ledger = FakeSolvedLedger()
+    private var now = 10_000L
+    private var freeBytes = Long.MAX_VALUE
+    private var existingCatalogBytes = 0L
+    private var replacedFileBytes: ByteArray? = null
+
+    private val script = ArrayDeque<(RecordedRequest) -> MockResponse>()
+    private var rawDbBytes = "SQLite format 3\u0000fake-catalog-payload".repeat(256).toByteArray()
+    private var compressedDbBytes = ByteArray(0)
+    private var manifestJson = ""
+    private val etag = "\"catalog-v7-etag\""
+
+    private val catalogDb = object : CatalogDatabase {
+        override val daoFlow: StateFlow<PuzzleDao?> = MutableStateFlow(dao)
+
+        override suspend fun <T> withDao(block: suspend (PuzzleDao) -> T): T = block(dao)
+
+        override suspend fun replaceDatabaseFile(
+            writeInto: suspend (tempDbFile: File) -> Unit,
+            onReopened: suspend (PuzzleDao) -> Unit
+        ) {
+            val out = tmp.newFile("swapped.db")
+            writeInto(out)
+            replacedFileBytes = out.readBytes()
+            onReopened(dao)
+        }
+
+        override fun catalogBytes(): Long = existingCatalogBytes
+        override fun checkpointWal() {}
+    }
+
+    @Before
+    fun setUp() {
+        publishPrebuilt()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                script.removeFirstOrNull()?.let { return it(request) }
+                return when {
+                    request.path?.endsWith(".json") == true -> MockResponse().setBody(manifestJson)
+                    else -> serveArchive(request)
+                }
+            }
+        }
+        server.start()
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+    }
+
+    private val archiveDir get() = tmp.root.resolve("prebuilt-archive")
+
+    private fun publishPrebuilt(
+        schemaVersion: Int = AppDatabase.SCHEMA_VERSION,
+        shaOverride: String? = null,
+        puzzleCount: Int = 6_100_000
+    ) {
+        compressedDbBytes = ByteArrayOutputStream().also { out ->
+            ZstdOutputStream(out).use { it.write(rawDbBytes) }
+        }.toByteArray()
+        val sha = shaOverride ?: sha256(compressedDbBytes)
+        manifestJson = """
+            {
+              "schemaVersion": $schemaVersion,
+              "identityHash": "abc123",
+              "assetName": "pocket_tactics_v7.db.zst",
+              "sha256": "$sha",
+              "compressedBytes": ${compressedDbBytes.size},
+              "uncompressedBytes": ${rawDbBytes.size},
+              "puzzleCount": $puzzleCount
+            }
+        """.trimIndent()
+    }
+
+    private fun sha256(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private fun serveArchive(request: RecordedRequest): MockResponse {
+        val start = request.getHeader("Range")
+            ?.takeIf { request.getHeader("If-Range") == etag }
+            ?.removePrefix("bytes=")?.removeSuffix("-")?.toInt() ?: 0
+        val response = MockResponse()
+            .setHeader("ETag", etag)
+            .setBody(Buffer().write(compressedDbBytes.copyOfRange(start, compressedDbBytes.size)))
+        if (start > 0) {
+            response.setResponseCode(206)
+                .setHeader("Content-Range", "bytes $start-${compressedDbBytes.size - 1}/${compressedDbBytes.size}")
+        }
+        return response
+    }
+
+    private fun downloader() = PrebuiltCatalogDownloader(
+        catalogDb = catalogDb,
+        solvedLedger = ledger,
+        archiveDir = archiveDir,
+        manifestUrl = server.url("/catalog_v7.json").toString(),
+        releaseBaseUrl = server.url("/").toString(),
+        clock = { now++ },
+        retryDelayMs = { 0L },
+        freeSpace = { freeBytes }
+    )
+
+    @Test
+    fun `downloads, verifies sha256, unpacks into catalog file, replays solved ids and cleans up`() = runBlocking {
+        dao.puzzles["0000D"] = PuzzleEntity("0000D", "fen", "e2e4 e7e5", 1500, "endgame", "")
+        ledger.solved += "0000D"
+        val progress = mutableListOf<DownloadProgress>()
+
+        val count = downloader().downloadFullDatabase(isRefresh = false) { progress += it }
+
+        assertEquals(6_100_000, count)
+        assertArrayEquals(rawDbBytes, replacedFileBytes)
+        assertTrue("solved ledger was replayed after swap", dao.puzzles.getValue("0000D").isSolved)
+        assertTrue("compressed archive deleted after swap", archiveDir.listFiles().isNullOrEmpty())
+        assertTrue(progress.any { it.isImporting })
+    }
+
+    @Test
+    fun `resumes prebuilt archive download after dropped connection`() = runBlocking {
+        val half = compressedDbBytes.size / 2
+        // 1st request: manifest; 2nd request: truncated archive; 3rd request: Range resume.
+        script += { MockResponse().setBody(manifestJson) }
+        script += {
+            MockResponse()
+                .setHeader("ETag", etag)
+                .setBody(Buffer().write(compressedDbBytes.copyOfRange(0, half)))
+                .setHeader("Content-Length", compressedDbBytes.size)
+                .setSocketPolicy(SocketPolicy.DISCONNECT_AT_END)
+        }
+
+        val count = downloader().downloadFullDatabase(isRefresh = false) {}
+
+        assertEquals(6_100_000, count)
+        assertArrayEquals(rawDbBytes, replacedFileBytes)
+        server.takeRequest() // manifest
+        server.takeRequest() // truncated
+        val resumed = server.takeRequest()
+        assertEquals("bytes=$half-", resumed.getHeader("Range"))
+        assertEquals(etag, resumed.getHeader("If-Range"))
+    }
+
+    @Test
+    fun `checksum mismatch deletes downloaded file and triggers fallback`() = runBlocking {
+        publishPrebuilt(shaOverride = "0".repeat(64))
+        var fallbackCalls = 0
+        val coordinator = FallbackCatalogDownloader(
+            primary = downloader(),
+            fallback = object : CatalogDownloader {
+                override suspend fun downloadFullDatabase(
+                    isRefresh: Boolean,
+                    onProgress: suspend (DownloadProgress) -> Unit
+                ): Int {
+                    fallbackCalls++
+                    return 42
+                }
+            }
+        )
+
+        val imported = coordinator.downloadFullDatabase(isRefresh = false) {}
+
+        assertEquals(42, imported)
+        assertEquals(1, fallbackCalls)
+        assertTrue("corrupt archive removed", archiveDir.listFiles().isNullOrEmpty())
+    }
+
+    @Test
+    fun `schema version mismatch or 404 falls back to direct CSV import`() = runBlocking {
+        publishPrebuilt(schemaVersion = AppDatabase.SCHEMA_VERSION + 1)
+        var fallbackCalls = 0
+        val coordinator = FallbackCatalogDownloader(
+            primary = downloader(),
+            fallback = object : CatalogDownloader {
+                override suspend fun downloadFullDatabase(
+                    isRefresh: Boolean,
+                    onProgress: suspend (DownloadProgress) -> Unit
+                ): Int {
+                    fallbackCalls++
+                    return 99
+                }
+            }
+        )
+
+        assertEquals(99, coordinator.downloadFullDatabase(isRefresh = false) {})
+        assertEquals(1, fallbackCalls)
+    }
+
+    @Test
+    fun `insufficient storage fails directly without falling back to CSV import`() = runBlocking {
+        freeBytes = 1024L
+        var fallbackCalls = 0
+        val coordinator = FallbackCatalogDownloader(
+            primary = downloader(),
+            fallback = object : CatalogDownloader {
+                override suspend fun downloadFullDatabase(
+                    isRefresh: Boolean,
+                    onProgress: suspend (DownloadProgress) -> Unit
+                ): Int {
+                    fallbackCalls++
+                    return 1
+                }
+            }
+        )
+
+        try {
+            coordinator.downloadFullDatabase(isRefresh = false) {}
+            fail("expected InsufficientStorageException")
+        } catch (e: InsufficientStorageException) {
+            assertTrue(e.message!!.contains("storage"))
+        }
+        assertEquals(0, fallbackCalls)
+    }
+
+    @Test
+    fun `refresh credits existing catalog bytes when checking unpack storage`() = runBlocking {
+        existingCatalogBytes = rawDbBytes.size.toLong()
+        // Only enough space for the compressed archive + margin, NOT two uncompressed copies.
+        freeBytes = compressedDbBytes.size.toLong() + PrebuiltCatalogDownloader.SPACE_MARGIN_BYTES + 1024L
+
+        val count = downloader().downloadFullDatabase(isRefresh = true) {}
+
+        assertEquals(6_100_000, count)
+        assertArrayEquals(rawDbBytes, replacedFileBytes)
+    }
+}

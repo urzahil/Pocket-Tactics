@@ -62,14 +62,14 @@ interface SolvedLedger {
 }
 
 /**
- * Downloads the Lichess puzzle archive to [archiveDir], then imports it into Room.
+ * Downloads the Lichess puzzle CSV archive to [archiveDir], then imports it directly into Room.
  *
- * The compressed archive is saved first, so the slow import never holds a network connection
- * open. A dropped connection resumes from the bytes already saved, also on the next start after
- * the download was stopped. No uncompressed copy is ever written.
+ * Serves as the fallback when the prebuilt SQLite catalog release is unavailable. The compressed
+ * archive is saved first so the import never holds a network connection open; dropped connections
+ * resume from saved bytes.
  */
 class LichessDownloader(
-    private val puzzleDao: PuzzleDao,
+    private val catalogDb: CatalogDatabase,
     private val solvedLedger: SolvedLedger,
     private val archiveDir: File,
     private val okHttpClient: OkHttpClient = defaultClient(),
@@ -81,22 +81,52 @@ class LichessDownloader(
     //noinspection UsableSpace
     private val freeSpace: (File) -> Long = { it.usableSpace },
     /** Shrinks the database's write-ahead log after an import has written through it. */
-    private val compactLog: () -> Unit = {},
+    private val compactLog: () -> Unit = { catalogDb.checkpointWal() },
     /** Bytes the catalog database already takes on disk, which an import reuses. */
-    private val catalogBytes: () -> Long = { 0L },
+    private val catalogBytes: () -> Long = { catalogDb.catalogBytes() },
     /** Whether [Throwable] means the database could not grow because storage is full. */
     private val isStorageFull: (Throwable) -> Boolean = { it is SQLiteFullException },
     /** Receives a summary of each completed import, to check the storage estimates against. */
     private val log: (String) -> Unit = {}
-) {
+) : CatalogDownloader {
+
+    /** Convenience constructor for unit tests with a fixed [PuzzleDao]. */
+    constructor(
+        puzzleDao: PuzzleDao,
+        solvedLedger: SolvedLedger,
+        archiveDir: File,
+        okHttpClient: OkHttpClient = defaultClient(),
+        archiveUrl: String = LICHESS_PUZZLE_DB_URL,
+        clock: () -> Long = System::currentTimeMillis,
+        retryDelayMs: (attempt: Int) -> Long = { attempt -> minOf(2_000L shl (attempt - 1), 30_000L) },
+        freeSpace: (File) -> Long = { it.usableSpace },
+        compactLog: () -> Unit = {},
+        catalogBytes: () -> Long = { 0L },
+        isStorageFull: (Throwable) -> Boolean = { it is SQLiteFullException },
+        log: (String) -> Unit = {}
+    ) : this(
+        catalogDb = CatalogDatabase.fixed(puzzleDao),
+        solvedLedger = solvedLedger,
+        archiveDir = archiveDir,
+        okHttpClient = okHttpClient,
+        archiveUrl = archiveUrl,
+        clock = clock,
+        retryDelayMs = retryDelayMs,
+        freeSpace = freeSpace,
+        compactLog = compactLog,
+        catalogBytes = catalogBytes,
+        isStorageFull = isStorageFull,
+        log = log
+    )
 
     companion object {
         const val LICHESS_PUZZLE_DB_URL = "https://database.lichess.org/lichess_db_puzzle.csv.zst"
 
         private const val UPDATE_HINT = "An app update may be needed to read it."
 
-        // Each batch binds one parameter per puzzle id; older SQLite builds allow at most 999.
-        internal const val BATCH_SIZE = 500
+        // Solved IDs are preloaded once into memory and there is no puzzle_themes table to delete
+        // from, so batches are no longer capped by SQLite's 999 bind-parameter limit.
+        internal const val BATCH_SIZE = 10_000
 
         /** Failed attempts in a row, with no new bytes saved, before the download gives up. */
         internal const val MAX_FAILED_ATTEMPTS = 5
@@ -105,11 +135,11 @@ class LichessDownloader(
         internal const val COMPLETE_ARCHIVE_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
 
         /**
-         * Size of the imported catalog per byte of compressed archive. Measured on the November
-         * 2026 archive: 310 MB for 6.1 million puzzles, which import to about 549 bytes each
-         * (puzzles 206, their themes and the two theme indexes 301, the other indexes 41).
+         * Size of the imported v7 catalog per byte of compressed CSV archive. Without the 24M-row
+         * `puzzle_themes` table (~1.84 GB) or `index_puzzles_rating`, 310 MB of CSV imports to
+         * roughly ~1.3–1.5 GB (~4.5–5x).
          */
-        internal const val CATALOG_BYTES_PER_ARCHIVE_BYTE = 11L
+        internal const val CATALOG_BYTES_PER_ARCHIVE_BYTE = 5L
 
         /** Room kept free beyond the estimated catalog, for the write-ahead log and the like. */
         internal const val SPACE_MARGIN_BYTES = 128L * 1024 * 1024
@@ -160,7 +190,7 @@ class LichessDownloader(
      *
      * Returns the number of puzzles imported.
      */
-    suspend fun downloadFullDatabase(
+    override suspend fun downloadFullDatabase(
         isRefresh: Boolean,
         onProgress: suspend (DownloadProgress) -> Unit
     ): Int = withContext(Dispatchers.IO) {
@@ -176,7 +206,7 @@ class LichessDownloader(
             throw PermanentDownloadException(notEnoughStorage(importNeeds, freeBeforeImport))
         }
         // What the archive is checked against before it may replace the catalog.
-        val catalogSizeBefore = puzzleDao.countPuzzles()
+        val catalogSizeBefore = catalogDb.withDao { it.countPuzzles() }
         val catalogBytesBefore = catalogBytes()
         val importStartMs = clock()
         var peakCatalogBytes = catalogBytesBefore
@@ -185,6 +215,12 @@ class LichessDownloader(
         var importedCount = 0
         var completed = false
         val themeCounts = ThemeRatingCounter()
+        val existingDict = catalogDb.withDao { it.getAllThemeDict() }
+        val themeEncoder = if (existingDict.isEmpty()) {
+            ThemeBitEncoder.withKnownThemes()
+        } else {
+            ThemeBitEncoder(existingDict)
+        }
         try {
             val importingText = if (isRefresh) {
                 "Refreshing puzzles…"
@@ -192,8 +228,7 @@ class LichessDownloader(
                 "Importing puzzles…"
             }
             try {
-                val counts = importArchive(totalBytes, importId, themeCounts) { count, bytesRead ->
-                    // The database and its write-ahead log at their largest, for the log below.
+                val counts = importArchive(totalBytes, importId, themeCounts, themeEncoder) { count, bytesRead ->
                     peakCatalogBytes = maxOf(peakCatalogBytes, catalogBytes())
                     onProgress(
                         DownloadProgress(
@@ -225,17 +260,30 @@ class LichessDownloader(
             }
 
             if (importedCount > 0) {
-                onProgress(
-                    DownloadProgress(
-                        isRunning = true,
-                        puzzlesImported = importedCount,
-                        statusText = "Removing puzzles no longer in the archive…",
-                        isImporting = true
+                // Only scan/prune stale rows when refreshing an existing catalog; on a fresh empty
+                // import there are zero stale rows, saving an unnecessary full table scan.
+                if (catalogSizeBefore > 0) {
+                    onProgress(
+                        DownloadProgress(
+                            isRunning = true,
+                            puzzlesImported = importedCount,
+                            statusText = "Removing puzzles no longer in the archive…",
+                            isImporting = true
+                        )
                     )
-                )
-                puzzleDao.pruneCatalogToImport(importId)
-                // The catalog now holds exactly this import's rows, which the tally covers.
-                puzzleDao.replaceThemeCounts(themeCounts.toEntities(), puzzleDao.catalogGeneration())
+                    catalogDb.withDao { it.pruneCatalogToImport(importId) }
+                }
+                val themeTotals = themeCounts.totalByTheme()
+                val bitMap = themeEncoder.allBitIndices()
+                val rareBitIndices = bitMap.entries
+                    .asSequence()
+                    .filter { (themeTotals[it.key] ?: 0) < ThemeBits.RARE_THEME_THRESHOLD }
+                    .map { it.value }
+                    .toList()
+                catalogDb.withDao { dao ->
+                    dao.rebuildRareThemes(rareBitIndices)
+                    dao.replaceThemeCounts(themeCounts.toEntities(), dao.catalogGeneration())
+                }
             }
             deleteArchive()
             completed = true
@@ -254,7 +302,7 @@ class LichessDownloader(
             if (importedCount > 0) {
                 withContext(NonCancellable) {
                     try {
-                        puzzleDao.markAllSolved(solvedLedger.allSolvedIds())
+                        catalogDb.withDao { it.markAllSolved(solvedLedger.allSolvedIds()) }
                         compactLog()
                     } catch (e: Exception) {
                         // Do not hide the failure that is already on its way out.
@@ -469,13 +517,14 @@ class LichessDownloader(
         totalBytes: Long,
         importId: Long,
         themeCounts: ThemeRatingCounter,
+        themeEncoder: ThemeBitEncoder,
         onProgress: suspend (importedSoFar: Int, bytesRead: Long) -> Unit
     ): ImportCounts {
         val counting = CountingInputStream(BufferedInputStream(FileInputStream(archiveFile), 128 * 1024))
         var lastEmitMs = 0L
         var imported = 0
         onProgress(0, 0L)
-        val counts = importStream(counting, importId, themeCounts) { count ->
+        val counts = importStream(counting, importId, themeCounts, themeEncoder) { count ->
             imported = count
             val now = clock()
             if (now - lastEmitMs >= PROGRESS_INTERVAL_MS) {
@@ -492,41 +541,37 @@ class LichessDownloader(
         compressed: InputStream,
         importId: Long,
         themeCounts: ThemeRatingCounter,
+        themeEncoder: ThemeBitEncoder,
         onBatchStored: suspend (importedSoFar: Int) -> Unit
     ): ImportCounts {
         var importedCount = 0
         var rejectedCount = 0
         val puzzleBatch = ArrayList<PuzzleEntity>(BATCH_SIZE)
-        val themeBatch = ArrayList<PuzzleThemeEntity>(BATCH_SIZE * 4)
-        // Each puzzle's themes, parallel to puzzleBatch, for the theme counts.
-        val batchThemes = ArrayList<List<PuzzleThemeEntity>>(BATCH_SIZE)
-        // Puzzle ids are unique in the archive, so rows written into an empty catalog have no
-        // older themes to remove.
-        val replaceThemes = puzzleDao.hasAnyPuzzle()
+        // Load all solved IDs once instead of querying ProgressDatabase on every batch.
+        val solvedIds = solvedLedger.allSolvedIds().toHashSet()
 
         suspend fun flush() {
             if (puzzleBatch.isEmpty()) return
-            val solved = solvedLedger.solvedAmong(puzzleBatch.map { it.id })
-            if (solved.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
+            if (solvedIds.isNotEmpty()) {
                 for (i in puzzleBatch.indices) {
-                    if (puzzleBatch[i].id in solved) puzzleBatch[i] = puzzleBatch[i].copy(isSolved = true)
+                    if (puzzleBatch[i].id in solvedIds) puzzleBatch[i] = puzzleBatch[i].copy(isSolved = true)
                 }
             }
-            // Room copies the rows into its statements, so the batches can be reused afterwards.
-            puzzleDao.insertBatchWithThemes(puzzleBatch, themeBatch, replaceThemes)
+            val newDictEntries = themeEncoder.drainNewEntries()
+            // Room copies the rows into its statements, so the batch can be reused afterwards.
+            catalogDb.withDao { it.insertBatch(puzzleBatch, newDictEntries) }
             for (i in puzzleBatch.indices) {
                 val puzzle = puzzleBatch[i]
-                if (!puzzle.isSolved) themeCounts.addDistinct(batchThemes[i], puzzle.rating)
+                if (!puzzle.isSolved) themeCounts.addSpaceSeparated(puzzle.themes, puzzle.rating)
             }
             importedCount += puzzleBatch.size
             puzzleBatch.clear()
-            themeBatch.clear()
-            batchThemes.clear()
             onBatchStored(importedCount)
         }
 
         ZstdInputStream(compressed).use { zstdIn ->
-            BufferedReader(InputStreamReader(zstdIn, Charsets.UTF_8), 128 * 1024).use { reader ->
+            BufferedReader(InputStreamReader(zstdIn, Charsets.UTF_8), 256 * 1024).use { reader ->
                 // Columns read by position: a reordered or renamed archive must not be imported
                 // as if it were the format the parser knows.
                 var header = reader.readLine()
@@ -538,19 +583,16 @@ class LichessDownloader(
                 }
                 // The precomputed theme counts go stale with the first batch; a complete import
                 // rewrites them, and otherwise the app rebuilds them (ThemeCountsBuilder).
-                puzzleDao.bumpCatalogGeneration()
+                catalogDb.withDao { it.bumpCatalogGeneration() }
                 while (true) {
-                    currentCoroutineContext().ensureActive()
                     val line = reader.readLine() ?: break
                     if (line.isBlank()) continue
-                    val parsed = LichessCsvParser.parseLine(line, importId)
+                    val parsed = LichessCsvParser.parseLine(line, importId, themeEncoder)
                     if (parsed == null) {
                         rejectedCount++
                         continue
                     }
-                    puzzleBatch.add(parsed.first)
-                    themeBatch.addAll(parsed.second)
-                    batchThemes.add(parsed.second)
+                    puzzleBatch.add(parsed)
                     if (puzzleBatch.size >= BATCH_SIZE) flush()
                 }
                 flush()

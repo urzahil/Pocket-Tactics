@@ -46,8 +46,12 @@ class PuzzleRepositoryTest(private val sparseMatchCap: Int) {
     }
 
     private suspend fun repository(pivotOffset: Long, vararg rows: String): PuzzleRepository {
-        val parsed = rows.map { SamplePuzzles.parse(it) }
-        dao.insertBatchWithThemes(parsed.map { it.first }, parsed.flatMap { it.second })
+        if (rows.isNotEmpty()) {
+            SamplePuzzles.insert(dao, 0L, *rows)
+            if (sparseMatchCap > 1) {
+                dao.rebuildRareThemes(dao.getAllThemeDict().map { it.bitIndex })
+            }
+        }
         return PuzzleRepository(
             puzzleDao = dao,
             progressDao = progressDao,

@@ -67,6 +67,9 @@ object ThemeFormatter {
         "zugzwang" to "Zugzwang"
     )
 
+    /** Canonical Lichess theme keys in deterministic order. */
+    val knownThemes: List<String> = displayMap.keys.sorted()
+
     // Prioritize concrete tactical motifs first when displaying puzzle theme chips
     private val motifPriority = setOf(
         "mateIn1", "mateIn2", "mateIn3", "mateIn4", "mateIn5", "mate",
