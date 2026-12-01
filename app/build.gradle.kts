@@ -16,8 +16,8 @@ android {
     applicationId = "rocks.urzahil.pockettactics"
     minSdk = 24
     targetSdk = 36
-    versionCode = 3
-    versionName = "1.3.2"
+    versionCode = 4
+    versionName = "1.4.0"
   }
 
   signingConfigs {
