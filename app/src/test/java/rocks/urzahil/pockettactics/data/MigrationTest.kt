@@ -19,8 +19,9 @@ import java.io.File
 
 /**
  * Creates each older database version from its exported schema (app/schemas), migrates it by
- * opening it with Room, and checks the data survived. Room validates the migrated schema against
- * the current entities when it opens the database, and throws if they differ.
+ * opening it with Room, and checks the progress survived. Room validates the migrated schema
+ * against the current entities when it opens the database, and throws if they differ. The catalog
+ * itself is dropped on the way to version 7 and downloaded again (see AppDatabase.MIGRATION_6_7).
  */
 @RunWith(RobolectricTestRunner::class)
 class MigrationTest {
@@ -85,14 +86,22 @@ class MigrationTest {
     private fun openMigrated(): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, dbName)
             .addMigrations(*AppDatabase.allMigrations { progress.progressDao() })
+            .addCallback(AppDatabase.openCallback)
             .allowMainThreadQueries()
             .build()
             .also { room = it }
 
-    private fun assertDataKept(db: AppDatabase, historyRows: Int = 1) = runBlocking {
-        val dao = db.puzzleDao()
-        assertEquals(1, dao.countPuzzles())
-        assertEquals(1, dao.observeSolvedCount().first())
+    /** From version 5 on the progress lives in its own database, so the test puts it there. */
+    private fun seedProgressDatabase() = runBlocking {
+        progress.progressDao().insertSolvedRecord(SolvedPuzzleEntity("0000D", 7L, 0, false, 1501))
+        progress.progressDao().insertRatingHistory(
+            RatingHistoryEntity(41L, "0000D", 7L, 1500, 1508, 8, 1501, true, false, 0, "endgame")
+        )
+    }
+
+    private fun assertProgressKept(db: AppDatabase, historyRows: Int = 1) = runBlocking {
+        // Room migrates on first use, which moves the progress out of databases before version 5.
+        db.openHelper.writableDatabase
 
         // The user's progress moved to its own database, and left the catalog.
         val progressDao = progress.progressDao()
@@ -104,6 +113,11 @@ class MigrationTest {
             assertEquals(1508, history.single().ratingAfter)
             assertTrue(history.single().solvedCleanly)
         }
+
+        // The catalog is emptied in the v7 layout, ready for a fresh download.
+        val dao = db.puzzleDao()
+        assertEquals(0, dao.countPuzzles())
+        assertEquals(emptyList<ThemeDictEntity>(), dao.getAllThemeDict())
         db.openHelper.readableDatabase.query("SELECT name FROM sqlite_master WHERE type = 'table'").use { c ->
             val names = buildList { while (c.moveToNext()) add(c.getString(0)) }
             assertFalse("solved_puzzles" in names)
@@ -112,85 +126,71 @@ class MigrationTest {
             assertTrue("theme_dict" in names)
             assertTrue("rare_puzzle_themes" in names)
         }
-
-        // Rows from before the migration belong to no import, so the next complete download
-        // replaces them instead of keeping them forever.
-        db.openHelper.readableDatabase.query("SELECT importId, themeMaskLo FROM puzzles").use { c ->
-            c.moveToFirst()
-            assertEquals(0L, c.getLong(0))
-            assertEquals(1L, c.getLong(1))
-        }
-        db.openHelper.readableDatabase.query("SELECT bitIndex, theme FROM theme_dict").use { c ->
-            c.moveToFirst()
-            assertEquals(0, c.getInt(0))
-            assertEquals("endgame", c.getString(1))
+        db.openHelper.readableDatabase.query("SELECT name FROM sqlite_master WHERE type = 'index'").use { c ->
+            val names = buildList { while (c.moveToNext()) add(c.getString(0)) }
+            assertFalse("index_puzzles_rating" in names)
+            assertFalse("index_puzzles_isSolved_rating" in names)
+            assertFalse("index_puzzles_popularity" in names)
+            assertFalse("index_puzzle_themes_puzzleId" in names)
+            assertTrue("index_puzzles_isSolved_rating_themeMaskLo_themeMaskHi" in names)
+            assertTrue("index_theme_dict_theme" in names)
         }
     }
 
     @Test
     fun `migrates version 1 to the current version`() {
         createVersion(1)
-        assertDataKept(openMigrated(), historyRows = 0)
+        assertProgressKept(openMigrated(), historyRows = 0)
     }
 
     @Test
     fun `migrates version 2 to the current version`() {
         createVersion(2)
-        assertDataKept(openMigrated())
+        assertProgressKept(openMigrated())
     }
 
     @Test
-    fun `migrates version 3 to the current version and drops the unused indexes`() {
+    fun `migrates version 3 to the current version`() {
         createVersion(3)
-        val db = openMigrated()
-        assertDataKept(db)
-        db.openHelper.readableDatabase.query("SELECT name FROM sqlite_master WHERE type = 'index'").use { c ->
-            val names = buildList { while (c.moveToNext()) add(c.getString(0)) }
-            assertFalse("index_puzzles_popularity" in names)
-            assertFalse("index_puzzle_themes_puzzleId" in names)
-        }
+        assertProgressKept(openMigrated())
     }
 
     @Test
     fun `migrates version 4 to the current version and moves the progress out`() {
         createVersion(4)
-        assertDataKept(openMigrated())
+        assertProgressKept(openMigrated())
     }
 
     @Test
-    fun `migrates version 5 to the current version with theme counts still to build`() = runBlocking {
+    fun `migrates version 5 to the current version`() {
         createVersion(5)
-        val db = openMigrated()
-        val dao = db.puzzleDao()
-
-        assertEquals(1, dao.countPuzzles())
-        assertFalse(dao.themeCountsReady())
-        ThemeCountsBuilder(dao).rebuild()
-        assertTrue(dao.themeCountsReady())
-        // The sample row is marked solved, so it counts towards no theme.
-        assertEquals(emptyList<ThemeCount>(), dao.observeThemeCounts(0, 4000).first())
+        seedProgressDatabase()
+        assertProgressKept(openMigrated())
     }
 
     @Test
-    fun `migrates version 6 to the current version, encodes theme bitmasks and drops puzzle_themes`() = runBlocking {
+    fun `migrates version 6 by dropping the catalog, whose solved flags the ledger restores`() = runBlocking {
         createVersion(6)
-        val db = openMigrated()
-        val dao = db.puzzleDao()
-
-        assertEquals(1, dao.countPuzzles())
-        val dict = dao.getAllThemeDict()
-        assertEquals(listOf(ThemeDictEntity(bitIndex = 0, theme = "endgame", isRare = false)), dict)
-        val puzzle = requireNotNull(dao.getPuzzleById("0000D"))
-        assertEquals(1L, puzzle.themeMaskLo)
-        assertEquals(0L, puzzle.themeMaskHi)
-
-        db.openHelper.readableDatabase.query("SELECT name FROM sqlite_master WHERE type = 'index'").use { c ->
-            val names = buildList { while (c.moveToNext()) add(c.getString(0)) }
-            assertFalse("index_puzzles_rating" in names)
-            assertFalse("index_puzzles_isSolved_rating" in names)
-            assertTrue("index_puzzles_isSolved_rating_themeMaskLo_themeMaskHi" in names)
-            assertTrue("index_theme_dict_theme" in names)
+        seedProgressDatabase()
+        // Enough theme rows that the v6 file is clearly larger than an empty v7 one.
+        val v6File = context.getDatabasePath(dbName)
+        SQLiteDatabase.openDatabase(v6File.path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.beginTransaction()
+            for (i in 0 until 5_000) {
+                it.execSQL("INSERT INTO puzzle_themes (puzzleId, theme) VALUES ('p$i', 'theme-with-a-long-name-$i')")
+            }
+            it.setTransactionSuccessful()
+            it.endTransaction()
         }
+        fun pageCount(db: SQLiteDatabase) = db.rawQuery("PRAGMA page_count", null).use { it.moveToFirst(); it.getLong(0) }
+        val pagesBefore = SQLiteDatabase.openDatabase(v6File.path, null, SQLiteDatabase.OPEN_READONLY).use(::pageCount)
+
+        val db = openMigrated()
+        assertProgressKept(db)
+
+        // Android databases auto-vacuum, so the dropped catalog's pages leave the file.
+        val pagesAfter = db.openHelper.readableDatabase.query("PRAGMA page_count").use { it.moveToFirst(); it.getLong(0) }
+        assertTrue("v6 file had $pagesBefore pages, migrated $pagesAfter", pagesAfter * 4 < pagesBefore)
     }
 
     @Test
@@ -203,7 +203,7 @@ class MigrationTest {
                 RatingHistoryEntity(41L, "0000D", 7L, 1500, 1508, 8, 1501, true, false, 0, "endgame")
             )
         }
-        assertDataKept(openMigrated())
+        assertProgressKept(openMigrated())
     }
 
     @Test
