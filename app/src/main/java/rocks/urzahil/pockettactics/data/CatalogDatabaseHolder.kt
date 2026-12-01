@@ -1,8 +1,10 @@
 package rocks.urzahil.pockettactics.data
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,11 +32,24 @@ interface CatalogDatabase {
     suspend fun <T> withDao(block: suspend (PuzzleDao) -> T): T
 
     /**
-     * Closes the current catalog database, deletes its files to reclaim space, invokes [writeInto]
-     * to stream the new SQLite file into a temporary path, renames it into place, reopens Room,
-     * invokes [onReopened] (e.g. to replay solved flags), and publishes the new DAO to [daoFlow].
+     * The Room identity hash this app build expects of a catalog file, or `null` if unknown. A
+     * prebuilt catalog built from a different schema must not replace the live one.
+     */
+    suspend fun schemaIdentityHash(): String? = null
+
+    /**
+     * Replaces the catalog with a new SQLite file that [writeInto] streams into a temporary path.
+     * The file is checked against this app's schema before it goes live, then Room is reopened,
+     * [onReopened] runs (e.g. to replay solved flags) and the new DAO is published to [daoFlow].
+     *
+     * With [deleteOldFirst] the current catalog is deleted before [writeInto] runs, so the device
+     * never holds two uncompressed copies; that step then finishes even if the caller is
+     * cancelled, as stopping it would leave no catalog at all. Without it, the current catalog
+     * stays live and untouched until the new file has been written and checked. Once the old
+     * catalog is gone, the rest of the swap also finishes regardless of cancellation.
      */
     suspend fun replaceDatabaseFile(
+        deleteOldFirst: Boolean,
         writeInto: suspend (tempDbFile: File) -> Unit,
         onReopened: suspend (PuzzleDao) -> Unit = {}
     )
@@ -53,6 +68,7 @@ interface CatalogDatabase {
             override suspend fun <T> withDao(block: suspend (PuzzleDao) -> T): T = block(dao)
 
             override suspend fun replaceDatabaseFile(
+                deleteOldFirst: Boolean,
                 writeInto: suspend (tempDbFile: File) -> Unit,
                 onReopened: suspend (PuzzleDao) -> Unit
             ) {
@@ -69,12 +85,13 @@ interface CatalogDatabase {
 /**
  * Production [CatalogDatabase] backed by [AppDatabase].
  *
- * Uses a lightweight reader counter + swap mutex so concurrent queries run without blocking each
- * other, while [replaceDatabaseFile] cleanly drains in-flight calls and detaches Room flows before
- * closing and replacing `pocket_tactics.db`.
+ * Counts in-flight [withDao] calls so they run without blocking each other, while
+ * [replaceDatabaseFile] drains them and detaches Room flows before closing and replacing
+ * `pocket_tactics.db`. The bookkeeping never suspends, so a cancelled caller cannot leave a call
+ * counted and the next swap waiting for it forever.
  */
 class RoomCatalogDatabaseHolder(
-    private val context: Context,
+    context: Context,
     private val progressDao: () -> ProgressDao
 ) : CatalogDatabase {
 
@@ -82,7 +99,9 @@ class RoomCatalogDatabaseHolder(
     private val dbFile: File get() = appContext.getDatabasePath(AppDatabase.FILE_NAME)
 
     private val swapMutex = Mutex()
-    private val stateMutex = Mutex()
+
+    /** Guards [currentDb], [swapping], [activeCalls] and [drained]. */
+    private val lock = Any()
 
     @Volatile
     private var currentDb: AppDatabase = AppDatabase.open(appContext, progressDao)
@@ -92,7 +111,7 @@ class RoomCatalogDatabaseHolder(
 
     private var swapping = false
     private var activeCalls = 0
-    private var drainedSignal: CompletableDeferred<Unit>? = null
+    private var drained: CompletableDeferred<Unit>? = null
 
     override suspend fun <T> withDao(block: suspend (PuzzleDao) -> T): T {
         val dao = acquireDao()
@@ -105,94 +124,163 @@ class RoomCatalogDatabaseHolder(
 
     private suspend fun acquireDao(): PuzzleDao {
         while (true) {
-            val acquired = stateMutex.withLock {
+            synchronized(lock) {
                 if (!swapping) {
                     activeCalls++
-                    currentDb.puzzleDao()
-                } else {
-                    null
+                    return currentDb.puzzleDao()
                 }
             }
-            if (acquired != null) return acquired
-            // Wait until the swap finishes and publishes the reopened DAO.
+            // A swap sets daoFlow to null under the lock, so this waits for it to finish.
             _daoFlow.filterNotNull().first()
         }
     }
 
-    private suspend fun releaseDao() {
-        stateMutex.withLock {
+    private fun releaseDao() {
+        val signal = synchronized(lock) {
             activeCalls--
-            if (swapping && activeCalls == 0) {
-                drainedSignal?.complete(Unit)
-                drainedSignal = null
-            }
+            if (swapping && activeCalls == 0) drained.also { drained = null } else null
+        }
+        signal?.complete(Unit)
+    }
+
+    /**
+     * Stops new calls and detaches Room flows. Returns the current database and, if calls are
+     * still running, a signal that completes once the last of them has finished.
+     */
+    private fun beginSwap(): Pair<AppDatabase, CompletableDeferred<Unit>?> = synchronized(lock) {
+        swapping = true
+        _daoFlow.value = null
+        val wait = if (activeCalls > 0) CompletableDeferred<Unit>().also { drained = it } else null
+        currentDb to wait
+    }
+
+    private fun finishSwap(db: AppDatabase) {
+        synchronized(lock) {
+            currentDb = db
+            swapping = false
+            drained = null
+            _daoFlow.value = db.puzzleDao()
+        }
+    }
+
+    override suspend fun schemaIdentityHash(): String? = withContext(Dispatchers.IO) {
+        try {
+            withDao { currentDb.identityHash() }
+        } catch (_: Exception) {
+            null
         }
     }
 
     override suspend fun replaceDatabaseFile(
+        deleteOldFirst: Boolean,
         writeInto: suspend (tempDbFile: File) -> Unit,
         onReopened: suspend (PuzzleDao) -> Unit
     ) = swapMutex.withLock {
-        val oldDb: AppDatabase
-        val waitForDrain: CompletableDeferred<Unit>?
-        stateMutex.withLock {
-            swapping = true
-            oldDb = currentDb
-            waitForDrain = if (activeCalls > 0) {
-                CompletableDeferred<Unit>().also { drainedSignal = it }
-            } else {
-                null
-            }
-        }
-
-        // Detach live Room Flow observers so they close their cursors.
-        _daoFlow.value = null
-        waitForDrain?.await()
-
+        val expectedHash = schemaIdentityHash()
         val target = dbFile
         val parent = target.parentFile?.apply { mkdirs() }
             ?: throw IOException("Database directory is unavailable.")
         val tempFile = File(parent, "${AppDatabase.FILE_NAME}.incoming")
 
-        var replaced = false
+        var oldDb: AppDatabase? = null
+        var oldDbClosed = false
+        var oldFilesDeleted = false
+        var installed = false
         try {
-            withContext(Dispatchers.IO) {
-                oldDb.close()
-                deleteDbFiles(target)
-                tempFile.delete()
-                writeInto(tempFile)
-                if (!tempFile.exists() || tempFile.length() == 0L) {
-                    throw IOException("Unpacked catalog database file is missing or empty.")
+            withContext(Dispatchers.IO) { tempFile.delete() }
+            if (!deleteOldFirst) {
+                // The current catalog stays playable while the new one is written.
+                withContext(Dispatchers.IO) {
+                    writeInto(tempFile)
+                    checkCompatible(tempFile, expectedHash)
                 }
+            }
+
+            val (db, drainedSignal) = beginSwap()
+            oldDb = db
+            drainedSignal?.await()
+            withContext(NonCancellable + Dispatchers.IO) {
+                db.close()
+                oldDbClosed = true
+            }
+            if (deleteOldFirst) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    deleteDbFiles(target)
+                    oldFilesDeleted = true
+                    writeInto(tempFile)
+                    checkCompatible(tempFile, expectedHash)
+                }
+            }
+            withContext(NonCancellable + Dispatchers.IO) {
+                deleteDbFiles(target)
+                oldFilesDeleted = true
                 if (!tempFile.renameTo(target)) {
                     throw IOException("Could not move unpacked catalog database into place.")
                 }
             }
 
+            // From here the new file is in place and the old one gone, so finish even if cancelled.
             val reopened = AppDatabase.open(appContext, progressDao)
             try {
-                onReopened(reopened.puzzleDao())
-            } catch (e: Exception) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    // Room opens lazily; open now so a file it rejects fails here, not in the UI.
+                    try {
+                        reopened.openHelper.writableDatabase
+                    } catch (e: IOException) {
+                        throw e
+                    } catch (e: Exception) {
+                        throw IOException("The unpacked catalog could not be opened: ${e.message}", e)
+                    }
+                    onReopened(reopened.puzzleDao())
+                }
+            } catch (e: Throwable) {
                 reopened.close()
                 throw e
             }
-
-            stateMutex.withLock {
-                currentDb = reopened
-                swapping = false
-            }
-            _daoFlow.value = reopened.puzzleDao()
-            replaced = true
+            finishSwap(reopened)
+            installed = true
         } finally {
-            if (!replaced) {
+            withContext(NonCancellable + Dispatchers.IO) {
                 tempFile.delete()
-                val recovered = AppDatabase.open(appContext, progressDao)
-                stateMutex.withLock {
-                    currentDb = recovered
-                    swapping = false
+                val detached = oldDb
+                if (detached != null && !installed) {
+                    when {
+                        !oldDbClosed -> finishSwap(detached)
+                        else -> {
+                            // Never leave a half-written or rejected file where Room would open it.
+                            if (oldFilesDeleted) deleteDbFiles(target)
+                            finishSwap(AppDatabase.open(appContext, progressDao))
+                        }
+                    }
                 }
-                _daoFlow.value = recovered.puzzleDao()
             }
+        }
+    }
+
+    /**
+     * Rejects a file this build of Room would refuse to open (or would migrate or wipe): it must be
+     * at [AppDatabase.SCHEMA_VERSION] and, when [expectedHash] is known, have the same identity hash.
+     */
+    private fun checkCompatible(file: File, expectedHash: String?) {
+        if (!file.exists() || file.length() == 0L) {
+            throw IOException("Unpacked catalog database file is missing or empty.")
+        }
+        val (version, hash) = try {
+            SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                val version = db.version
+                val hash = db.rawQuery(IDENTITY_HASH_QUERY, null).use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+                version to hash
+            }
+        } catch (e: Exception) {
+            throw IOException("Unpacked catalog is not a readable database: ${e.message}", e)
+        }
+        if (version != AppDatabase.SCHEMA_VERSION) {
+            throw IOException("Unpacked catalog is schema v$version, app expects v${AppDatabase.SCHEMA_VERSION}.")
+        }
+        if (expectedHash != null && hash != expectedHash) {
+            throw IOException("Unpacked catalog was built from a different v$version schema.")
         }
     }
 
@@ -210,5 +298,15 @@ class RoomCatalogDatabaseHolder(
         File(base.path + "-wal").delete()
         File(base.path + "-shm").delete()
         File(base.path + "-journal").delete()
+    }
+
+    private companion object {
+        const val IDENTITY_HASH_QUERY = "SELECT identity_hash FROM room_master_table WHERE id = 42"
+
+        /** The identity hash Room stored when it created or validated this open database. */
+        fun AppDatabase.identityHash(): String? =
+            openHelper.readableDatabase.query(IDENTITY_HASH_QUERY).use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
     }
 }

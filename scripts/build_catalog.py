@@ -16,7 +16,6 @@ import csv
 import hashlib
 import io
 import json
-import os
 import shutil
 import sqlite3
 import subprocess
@@ -55,28 +54,24 @@ def load_room_schema(schema_path: Path) -> dict:
     return db
 
 
+def zstd_binary() -> str:
+    """The `zstd` command-line tool, the script's only dependency outside the standard library."""
+    zstd_bin = shutil.which("zstd")
+    if not zstd_bin:
+        raise RuntimeError("The `zstd` command-line tool is required (e.g. `apt-get install zstd`).")
+    return zstd_bin
+
+
 def open_csv_stream(input_path: Path):
-    """Yields (text_stream, optional_subprocess) for either .zst or plain .csv inputs."""
+    """Returns (text_stream, optional_subprocess) for either .zst or plain .csv inputs."""
     if input_path.suffix == ".zst":
-        zstd_bin = shutil.which("zstd")
-        if zstd_bin:
-            proc = subprocess.Popen(
-                [zstd_bin, "-dc", str(input_path)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
-            assert proc.stdout is not None
-            return io.TextIOWrapper(proc.stdout, encoding="utf-8", errors="strict", newline=""), proc
-        try:
-            import zstandard  # type: ignore
-        except ImportError as exc:
-            raise RuntimeError(
-                "Neither `zstd` CLI nor Python `zstandard` package is available to read .zst input."
-            ) from exc
-        raw = input_path.open("rb")
-        dctx = zstandard.ZstdDecompressor()
-        reader = dctx.stream_reader(raw)
-        return io.TextIOWrapper(reader, encoding="utf-8", errors="strict", newline=""), None
+        proc = subprocess.Popen(
+            [zstd_binary(), "-dc", str(input_path)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        assert proc.stdout is not None
+        return io.TextIOWrapper(proc.stdout, encoding="utf-8", errors="strict", newline=""), proc
     return input_path.open("r", encoding="utf-8", newline=""), None
 
 
@@ -180,18 +175,10 @@ def compress_zstd(src: Path, dst: Path, level: int = 15) -> None:
     Compresses with level <= 15 (default window <= 8 MB) so Android ZstdInputStream
     never needs a huge decompression window buffer on low-RAM phones.
     """
-    zstd_bin = shutil.which("zstd")
-    if zstd_bin:
-        subprocess.run(
-            [zstd_bin, "-T0", f"-{level}", "--force", str(src), "-o", str(dst)],
-            check=True,
-        )
-        return
-    import zstandard  # type: ignore
-
-    cctx = zstandard.ZstdCompressor(level=level, threads=-1)
-    with src.open("rb") as fin, dst.open("wb") as fout:
-        cctx.copy_stream(fin, fout)
+    subprocess.run(
+        [zstd_binary(), "-T0", f"-{level}", "--force", str(src), "-o", str(dst)],
+        check=True,
+    )
 
 
 def build_database(
@@ -201,6 +188,7 @@ def build_database(
     max_rows: int | None = None,
     zstd_level: int = 15,
     keep_uncompressed: bool = False,
+    asset_name: str | None = None,
 ) -> dict:
     t0 = time.monotonic()
     schema = load_room_schema(schema_path)
@@ -210,7 +198,11 @@ def build_database(
 
     output_dir.mkdir(parents=True, exist_ok=True)
     db_name = f"pocket_tactics_v{version}.db"
-    asset_name = f"{db_name}.zst"
+    # A per-build asset name lets the release keep the previous build downloadable while the
+    # manifest still points at it, so publishing never breaks a download in progress.
+    asset_name = asset_name or f"{db_name}.zst"
+    if "/" in asset_name or "\\" in asset_name or not asset_name.endswith(".db.zst"):
+        raise ValueError(f"Asset name must be a plain *.db.zst file name: {asset_name!r}")
     manifest_name = f"catalog_v{version}.json"
 
     db_path = output_dir / db_name
@@ -459,8 +451,11 @@ def run_smoke_test(schema_path: Path) -> None:
             output_dir=out_dir,
             zstd_level=3,
             keep_uncompressed=True,
+            asset_name="pocket_tactics_v7-smoke.db.zst",
         )
         assert manifest["puzzleCount"] == 3, manifest
+        assert manifest["assetName"] == "pocket_tactics_v7-smoke.db.zst", manifest
+        assert (out_dir / manifest["assetName"]).is_file()
         db_path = out_dir / f"pocket_tactics_v{manifest['schemaVersion']}.db"
         conn = sqlite3.connect(str(db_path))
         try:
@@ -506,6 +501,12 @@ def main() -> int:
         help="Zstd compression level (keep <= 15 for phone-safe decompression window).",
     )
     parser.add_argument(
+        "--asset-name",
+        default=None,
+        help="File name of the compressed catalog (default pocket_tactics_vN.db.zst); "
+        "recorded in the manifest so the app downloads exactly this file.",
+    )
+    parser.add_argument(
         "--keep-uncompressed",
         action="store_true",
         help="Keep the uncompressed .db file alongside the .db.zst archive.",
@@ -539,6 +540,7 @@ def main() -> int:
         max_rows=args.max_rows,
         zstd_level=args.zstd_level,
         keep_uncompressed=args.keep_uncompressed,
+        asset_name=args.asset_name,
     )
     return 0
 

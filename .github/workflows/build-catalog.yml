@@ -58,12 +58,18 @@ jobs:
             https://database.lichess.org/lichess_db_puzzle.csv.zst
           ls -lh "$RUNNER_TEMP/lichess_db_puzzle.csv.zst"
 
+      - name: Name this build's asset
+        # A new file name per build lets the previous asset stay downloadable until the manifest
+        # points at the new one, so a phone mid-download never sees the file change under it.
+        run: echo "ASSET_NAME=pocket_tactics_v${SCHEMA_VERSION}-$(date -u +%Y%m%d)-${GITHUB_RUN_ID}.db.zst" >> "$GITHUB_ENV"
+
       - name: Build and compress SQLite catalog
         run: |
           python3 scripts/build_catalog.py \
             --schema "$SCHEMA_PATH" \
             --input "$RUNNER_TEMP/lichess_db_puzzle.csv.zst" \
             --output-dir dist \
+            --asset-name "$ASSET_NAME" \
             --zstd-level 15
           rm -f "$RUNNER_TEMP/lichess_db_puzzle.csv.zst"
           ls -lh dist/
@@ -75,17 +81,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          ASSET="dist/pocket_tactics_v${SCHEMA_VERSION}.db.zst"
+          ASSET="dist/$ASSET_NAME"
           MANIFEST="dist/catalog_v${SCHEMA_VERSION}.json"
           BUILD_DATE="$(date -u +%Y-%m-%d)"
           NOTES="Prebuilt SQLite puzzle catalog for Pocket Tactics (schema v${SCHEMA_VERSION}), built on ${BUILD_DATE} from the CC0 [Lichess puzzle database](https://database.lichess.org/#puzzles)."
 
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "$ASSET" "$MANIFEST" --clobber
-            gh release edit "$RELEASE_TAG" --notes "$NOTES" --latest=false
-          else
-            gh release create "$RELEASE_TAG" "$ASSET" "$MANIFEST" \
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" \
               --title "Pocket Tactics Puzzle Catalog (v${SCHEMA_VERSION})" \
               --notes "$NOTES" \
               --latest=false
           fi
+
+          # Order matters: the new asset must be complete before the manifest points at it.
+          gh release upload "$RELEASE_TAG" "$ASSET" --clobber
+          gh release upload "$RELEASE_TAG" "$MANIFEST" --clobber
+          gh release edit "$RELEASE_TAG" --notes "$NOTES" --latest=false
+
+          # Keep this build and the one before it (for downloads that started before the switch).
+          gh release view "$RELEASE_TAG" --json assets \
+            --jq '.assets | map(select(.name | endswith(".db.zst"))) | sort_by(.createdAt) | reverse | .[2:] | .[].name' |
+            while read -r OLD_ASSET; do
+              echo "Removing superseded asset $OLD_ASSET"
+              gh release delete-asset "$RELEASE_TAG" "$OLD_ASSET" --yes
+            done
