@@ -428,7 +428,7 @@ class PrebuiltCatalogDownloader(
                     }
                 }
             }
-            if (meta.totalBytes > 0L && written < meta.totalBytes) {
+            if ((meta.totalBytes > 0L && written < meta.totalBytes) || written < manifest.compressedBytes) {
                 throw IOException("Prebuilt catalog download ended early.")
             }
             return meta.copy(totalBytes = written)

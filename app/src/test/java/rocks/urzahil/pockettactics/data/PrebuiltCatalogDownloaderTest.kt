@@ -158,8 +158,8 @@ class PrebuiltCatalogDownloaderTest {
         script += {
             MockResponse()
                 .setHeader("ETag", etag)
-                .setHeader("Content-Length", compressedDbBytes.size)
                 .setBody(Buffer().write(compressedDbBytes.copyOfRange(0, half)))
+                .setHeader("Content-Length", compressedDbBytes.size)
                 .setSocketPolicy(SocketPolicy.DISCONNECT_AT_END)
         }
 
