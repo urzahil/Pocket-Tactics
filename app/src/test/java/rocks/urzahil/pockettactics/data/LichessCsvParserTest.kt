@@ -2,6 +2,7 @@ package rocks.urzahil.pockettactics.data
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -21,46 +22,54 @@ class LichessCsvParserTest {
     }
 
     @Test
-    fun `parses a row, tags the import and de-duplicates themes`() {
-        val (puzzle, themes) = requireNotNull(
+    fun `parses a row, tags the import, strips lichess origin and de-duplicates themes into bitmask`() {
+        val encoder = ThemeBitEncoder.withKnownThemes()
+        val puzzle = requireNotNull(
             LichessCsvParser.parseLine(
-                "abc,8/8/8/8/8/8/8/K6k b - - 0 1,e2e4 e7e5,1500,80,90,12,fork fork pin,https://x,Sicilian",
-                importId = 42L
+                "abc,8/8/8/8/8/8/8/K6k b - - 0 1,e2e4 e7e5,1500,80,90,12,fork fork pin,https://lichess.org/game123#42,Sicilian",
+                importId = 42L,
+                themeEncoder = encoder
             )
         )
         assertEquals("abc", puzzle.id)
         assertEquals(1500, puzzle.rating)
         assertEquals(42L, puzzle.importId)
-        assertEquals("https://x", puzzle.gameUrl)
+        assertEquals("game123#42", puzzle.gameUrl)
+        assertEquals("https://lichess.org/game123#42", puzzle.fullGameUrl())
         assertEquals("unused columns are not stored", "", puzzle.openingTags)
         assertEquals(0, puzzle.ratingDeviation)
-        assertEquals(listOf("fork", "pin"), themes.map { it.theme })
+        assertEquals(listOf("fork", "pin"), puzzle.themeList())
+        assertNotEquals(0L, puzzle.themeMaskLo or puzzle.themeMaskHi)
         assertEquals(PieceColor.WHITE, puzzle.playerColor())
     }
 
     @Test
     fun `handles quoted fields with commas and escaped quotes`() {
-        val (puzzle, _) = requireNotNull(
+        val puzzle = requireNotNull(
             LichessCsvParser.parseLine(
                 "abc,fen,e2e4 e7e5,1500,80,90,12,fork,\"https://x/a,b \"\"q\"\"\",\"Opening, Line\""
             )
         )
         assertEquals("https://x/a,b \"q\"", puzzle.gameUrl)
+        assertEquals("https://x/a,b \"q\"", puzzle.fullGameUrl())
         assertEquals("fork", puzzle.themes)
     }
 
     @Test
     fun `missing optional numbers fall back to defaults`() {
-        val (puzzle, themes) = requireNotNull(LichessCsvParser.parseLine("abc,fen,e2e4 e7e5,1500,,,,"))
+        val puzzle = requireNotNull(LichessCsvParser.parseLine("abc,fen,e2e4 e7e5,1500,,,,"))
         assertEquals(1500, puzzle.rating)
         assertEquals("", puzzle.gameUrl)
-        assertEquals(emptyList<PuzzleThemeEntity>(), themes)
+        assertEquals("", puzzle.fullGameUrl())
+        assertEquals(emptyList<String>(), puzzle.themeList())
+        assertEquals(0L, puzzle.themeMaskLo)
+        assertEquals(0L, puzzle.themeMaskHi)
         assertEquals("tactics", puzzle.primaryThemeKey())
     }
 
     @Test
     fun `primary theme prefers tactical motifs over phase tags`() {
-        val (puzzle, _) = SamplePuzzles.parse(SamplePuzzles.FORK_ROW)
+        val puzzle = SamplePuzzles.parse(SamplePuzzles.FORK_ROW)
         assertEquals("fork", puzzle.primaryThemeKey())
     }
 

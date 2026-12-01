@@ -38,14 +38,22 @@ class PuzzleDownloadWorker(
         val isRefresh = inputData.getBoolean(KEY_IS_REFRESH, false)
         var lastProgress = DownloadProgress(isRunning = true)
         var lastNotificationMs = 0L
+        var lastWorkProgressMs = 0L
 
         promoteToForeground(lastProgress)
         return try {
             val imported = repository.downloadFullLichessDatabase(isRefresh) { progress ->
+                val phaseChanged = progress.isImporting != lastProgress.isImporting ||
+                    progress.statusText != lastProgress.statusText
                 lastProgress = progress
-                setProgress(progress.toWorkData())
                 val now = System.currentTimeMillis()
-                if (now - lastNotificationMs >= NOTIFICATION_INTERVAL_MS) {
+                // WorkManager persists setProgress() to its own SQLite DB; throttling avoids
+                // thousands of extra flash syncs competing with catalog writes.
+                if (phaseChanged || now - lastWorkProgressMs >= WORK_PROGRESS_INTERVAL_MS) {
+                    lastWorkProgressMs = now
+                    setProgress(progress.toWorkData())
+                }
+                if (phaseChanged || now - lastNotificationMs >= NOTIFICATION_INTERVAL_MS) {
                     lastNotificationMs = now
                     promoteToForeground(progress)
                 }
@@ -149,6 +157,7 @@ class PuzzleDownloadWorker(
         private const val CHANNEL_ID = "puzzle_download"
         private const val NOTIFICATION_ID = 1001
         private const val NOTIFICATION_INTERVAL_MS = 1_000L
+        private const val WORK_PROGRESS_INTERVAL_MS = 750L
 
         private fun DownloadProgress.toWorkData() = workDataOf(
             KEY_IMPORTED to puzzlesImported,

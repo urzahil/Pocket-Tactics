@@ -670,7 +670,7 @@ private fun FinishedPuzzleLinks(
             },
             modifier = Modifier.testTag("open_on_lichess_button")
         )
-        val gameUrl = activePuzzle.puzzle.gameUrl
+        val gameUrl = activePuzzle.puzzle.fullGameUrl()
         if (gameUrl.startsWith("https://lichess.org/")) {
             AssistChip(
                 onClick = { uriHandler.openUri(gameUrl) },

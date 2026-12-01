@@ -30,7 +30,7 @@ class LichessZstdAndRefreshTest {
             baos.toByteArray()
         }
 
-        val parsedRows = mutableListOf<Pair<PuzzleEntity, List<PuzzleThemeEntity>>>()
+        val parsedRows = mutableListOf<PuzzleEntity>()
         ZstdInputStream(ByteArrayInputStream(compressed)).use { zstdIn ->
             BufferedReader(InputStreamReader(zstdIn, Charsets.UTF_8)).use { reader ->
                 reader.lineSequence().forEach { line ->
@@ -40,12 +40,12 @@ class LichessZstdAndRefreshTest {
         }
 
         assertEquals(3, parsedRows.size)
-        val first = parsedRows[0].first
+        val first = parsedRows[0]
         assertEquals("00008", first.id)
         assertEquals(1877, first.rating)
-        assertEquals(4, parsedRows[0].second.size)
+        assertEquals(4, first.themeList().size)
 
-        val second = parsedRows[1].first
+        val second = parsedRows[1]
         assertEquals("0000D", second.id)
         // Raw FEN has 'w' -> opponent is White -> player to move is Black!
         assertEquals(rocks.urzahil.pockettactics.chess.PieceColor.BLACK, second.playerColor())

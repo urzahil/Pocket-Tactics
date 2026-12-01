@@ -80,8 +80,7 @@ class MainViewModelTest {
         savedState: SavedStateHandle = SavedStateHandle()
     ): Pair<MainViewModel, PuzzleRepository> {
         val dao = db.puzzleDao()
-        val parsed = rows.map { SamplePuzzles.parse(it) }
-        dao.insertBatchWithThemes(parsed.map { it.first }, parsed.flatMap { it.second })
+        if (rows.isNotEmpty()) SamplePuzzles.insert(dao, 0L, *rows)
         val progressDao = progressDb.progressDao()
         val repository = PuzzleRepository(
             puzzleDao = dao,
@@ -505,8 +504,7 @@ class MainViewModelTest {
 
         downloads.progress.value = DownloadProgress(isRunning = true, isImporting = true)
         runCurrent()
-        val (puzzle, themes) = SamplePuzzles.parse(SamplePuzzles.ENDGAME_ROW)
-        db.puzzleDao().insertBatchWithThemes(listOf(puzzle), themes)
+        SamplePuzzles.insert(db.puzzleDao(), 0L, SamplePuzzles.ENDGAME_ROW)
 
         advanceTimeBy(1_000L)
         runCurrent()

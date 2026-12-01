@@ -108,17 +108,22 @@ class MigrationTest {
             val names = buildList { while (c.moveToNext()) add(c.getString(0)) }
             assertFalse("solved_puzzles" in names)
             assertFalse("rating_history" in names)
+            assertFalse("puzzle_themes" in names)
+            assertTrue("theme_dict" in names)
+            assertTrue("rare_puzzle_themes" in names)
         }
 
         // Rows from before the migration belong to no import, so the next complete download
         // replaces them instead of keeping them forever.
-        db.openHelper.readableDatabase.query("SELECT importId FROM puzzles").use { c ->
+        db.openHelper.readableDatabase.query("SELECT importId, themeMaskLo FROM puzzles").use { c ->
             c.moveToFirst()
             assertEquals(0L, c.getLong(0))
+            assertEquals(1L, c.getLong(1))
         }
-        db.openHelper.readableDatabase.query("SELECT theme FROM puzzle_themes").use { c ->
+        db.openHelper.readableDatabase.query("SELECT bitIndex, theme FROM theme_dict").use { c ->
             c.moveToFirst()
-            assertEquals("endgame", c.getString(0))
+            assertEquals(0, c.getInt(0))
+            assertEquals("endgame", c.getString(1))
         }
     }
 
@@ -164,6 +169,28 @@ class MigrationTest {
         assertTrue(dao.themeCountsReady())
         // The sample row is marked solved, so it counts towards no theme.
         assertEquals(emptyList<ThemeCount>(), dao.observeThemeCounts(0, 4000).first())
+    }
+
+    @Test
+    fun `migrates version 6 to the current version, encodes theme bitmasks and drops puzzle_themes`() = runBlocking {
+        createVersion(6)
+        val db = openMigrated()
+        val dao = db.puzzleDao()
+
+        assertEquals(1, dao.countPuzzles())
+        val dict = dao.getAllThemeDict()
+        assertEquals(listOf(ThemeDictEntity(bitIndex = 0, theme = "endgame", isRare = false)), dict)
+        val puzzle = requireNotNull(dao.getPuzzleById("0000D"))
+        assertEquals(1L, puzzle.themeMaskLo)
+        assertEquals(0L, puzzle.themeMaskHi)
+
+        db.openHelper.readableDatabase.query("SELECT name FROM sqlite_master WHERE type = 'index'").use { c ->
+            val names = buildList { while (c.moveToNext()) add(c.getString(0)) }
+            assertFalse("index_puzzles_rating" in names)
+            assertFalse("index_puzzles_isSolved_rating" in names)
+            assertTrue("index_puzzles_isSolved_rating_themeMaskLo_themeMaskHi" in names)
+            assertTrue("index_theme_dict_theme" in names)
+        }
     }
 
     @Test

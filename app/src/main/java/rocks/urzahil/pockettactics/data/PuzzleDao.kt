@@ -25,14 +25,35 @@ interface PuzzleDao {
     @Query("SELECT COUNT(*) FROM puzzles")
     suspend fun countPuzzles(): Int
 
-    /** Reads only the solved rows of the isSolved/rating index, so it stays cheap to re-run. */
+    /** Reads only the solved rows of the covering index, so it stays cheap to re-run. */
     @Query("SELECT COUNT(*) FROM puzzles WHERE isSolved = 1")
     fun observeSolvedCount(): Flow<Int>
 
-    // Two subqueries, so SQLite reads each end of the rating index instead of scanning all of it.
+    // Four scalar seeks against each end of isSolved=0 and isSolved=1 in the covering index,
+    // avoiding a separate rating-only index across 6M rows.
     @Query(
-        "SELECT (SELECT MIN(rating) FROM puzzles) AS lowest, " +
-            "(SELECT MAX(rating) FROM puzzles) AS highest"
+        """
+        SELECT
+            CASE
+                WHEN min0 IS NULL THEN min1
+                WHEN min1 IS NULL THEN min0
+                WHEN min0 < min1 THEN min0
+                ELSE min1
+            END AS lowest,
+            CASE
+                WHEN max0 IS NULL THEN max1
+                WHEN max1 IS NULL THEN max0
+                WHEN max0 > max1 THEN max0
+                ELSE max1
+            END AS highest
+        FROM (
+            SELECT
+                (SELECT MIN(rating) FROM puzzles WHERE isSolved = 0) AS min0,
+                (SELECT MIN(rating) FROM puzzles WHERE isSolved = 1) AS min1,
+                (SELECT MAX(rating) FROM puzzles WHERE isSolved = 0) AS max0,
+                (SELECT MAX(rating) FROM puzzles WHERE isSolved = 1) AS max1
+        )
+        """
     )
     fun observeRatingExtremes(): Flow<RatingExtremes>
 
@@ -51,6 +72,16 @@ interface PuzzleDao {
         """
     )
     fun observeThemeCounts(minRating: Int, maxRating: Int): Flow<List<ThemeCount>>
+
+    /** Instant unsolved count for a single theme from precomputed theme_rating_counts. */
+    @Query(
+        """
+        SELECT COALESCE(SUM(unsolved), 0)
+        FROM theme_rating_counts
+        WHERE theme = :theme AND rating BETWEEN :minRating AND :maxRating
+        """
+    )
+    fun observeMatchingUnsolvedCountForTheme(theme: String, minRating: Int, maxRating: Int): Flow<Int>
 
     /** Whether theme_rating_counts was built for the catalog as it is now. */
     @Query(THEME_COUNTS_READY)
@@ -125,20 +156,69 @@ interface PuzzleDao {
     )
     fun observeMatchingUnsolvedCount(minRating: Int, maxRating: Int): Flow<Int>
 
+    /**
+     * Covering-index count of unsolved puzzles matching any theme in [maskLo]/[maskHi].
+     * Scans only the compact `(isSolved, rating, themeMaskLo, themeMaskHi)` index without touching
+     * the main table or joining a 24M-row theme table.
+     */
     @Query(
         """
-        SELECT COUNT(DISTINCT p.id) FROM puzzles p
-        INNER JOIN puzzle_themes pt ON p.id = pt.puzzleId
-        WHERE p.isSolved = 0
-          AND pt.theme IN (:themes)
-          AND p.rating BETWEEN :minRating AND :maxRating
+        SELECT COUNT(*) FROM puzzles
+        WHERE isSolved = 0
+          AND rating BETWEEN :minRating AND :maxRating
+          AND ((themeMaskLo & :maskLo) != 0 OR (themeMaskHi & :maskHi) != 0)
         """
     )
-    fun observeMatchingUnsolvedCountByThemes(
-        themes: List<String>,
+    fun observeMatchingUnsolvedCountByThemeMask(
+        maskLo: Long,
+        maskHi: Long,
         minRating: Int,
         maxRating: Int
     ): Flow<Int>
+
+    @Query("SELECT * FROM theme_dict ORDER BY bitIndex")
+    suspend fun getAllThemeDict(): List<ThemeDictEntity>
+
+    @Query("SELECT * FROM theme_dict ORDER BY bitIndex")
+    fun observeThemeDict(): Flow<List<ThemeDictEntity>>
+
+    @Query("SELECT * FROM theme_dict WHERE theme IN (:themes)")
+    suspend fun getThemeDictByNames(themes: List<String>): List<ThemeDictEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertThemeDict(entries: List<ThemeDictEntity>)
+
+    @Query("UPDATE theme_dict SET isRare = 0")
+    suspend fun clearRareThemeFlags()
+
+    @Query("UPDATE theme_dict SET isRare = 1 WHERE bitIndex IN (:rareBitIndices)")
+    suspend fun markRareThemeFlags(rareBitIndices: List<Int>)
+
+    @Query("DELETE FROM rare_puzzle_themes")
+    suspend fun clearRarePuzzleThemes()
+
+    @Query(
+        """
+        INSERT OR IGNORE INTO rare_puzzle_themes (themeId, puzzleRowId)
+        SELECT :bitIndex, rowid FROM puzzles
+        WHERE (:bitIndex < 62 AND (themeMaskLo & (1 << :bitIndex)) != 0)
+           OR (:bitIndex >= 62 AND (themeMaskHi & (1 << (:bitIndex - 62))) != 0)
+        """
+    )
+    suspend fun populateRareTheme(bitIndex: Int)
+
+    /** Rebuilds the compact rare-theme inverted index for themes below [ThemeBits.RARE_THEME_THRESHOLD]. */
+    @Transaction
+    suspend fun rebuildRareThemes(rareBitIndices: List<Int>) {
+        clearRarePuzzleThemes()
+        clearRareThemeFlags()
+        if (rareBitIndices.isNotEmpty()) {
+            markRareThemeFlags(rareBitIndices)
+            for (bit in rareBitIndices) {
+                populateRareTheme(bit)
+            }
+        }
+    }
 
     @Query(
         "SELECT (SELECT MIN(rowid) FROM puzzles) AS lowest, " +
@@ -150,7 +230,7 @@ interface PuzzleDao {
      * The first unsolved puzzle in the filter whose rowid lies in [fromRowId]..[toRowId], in rowid
      * order. Started from a random rowid it picks a random puzzle while reading only the rows up to
      * the first match; ORDER BY RANDOM() would read every matching row. The unary + keeps SQLite
-     * from using the isSolved/rating index, which would make it read and sort the whole range.
+     * from using the covering index, which would make it read and sort the whole range.
      */
     @Query(
         """
@@ -171,26 +251,24 @@ interface PuzzleDao {
         excludeIds: List<String>
     ): PuzzleEntity?
 
-    /** As [findFirstUnsolvedPuzzle], limited to puzzles with at least one of [themes]. */
+    /** As [findFirstUnsolvedPuzzle], checking theme membership in-place via the bitmask. */
     @Query(
         """
-        SELECT * FROM puzzles p
-        WHERE p.rowid BETWEEN :fromRowId AND :toRowId
-          AND +p.isSolved = 0
-          AND +p.rating BETWEEN :minRating AND :maxRating
-          AND p.id NOT IN (:excludeIds)
-          AND EXISTS (
-            SELECT 1 FROM puzzle_themes pt
-            WHERE pt.puzzleId = p.id AND pt.theme IN (:themes)
-          )
-        ORDER BY p.rowid
+        SELECT * FROM puzzles
+        WHERE rowid BETWEEN :fromRowId AND :toRowId
+          AND +isSolved = 0
+          AND +rating BETWEEN :minRating AND :maxRating
+          AND ((+themeMaskLo & :maskLo) != 0 OR (+themeMaskHi & :maskHi) != 0)
+          AND id NOT IN (:excludeIds)
+        ORDER BY rowid
         LIMIT 1
         """
     )
-    suspend fun findFirstUnsolvedPuzzleByThemes(
+    suspend fun findFirstUnsolvedPuzzleByThemeMask(
         fromRowId: Long,
         toRowId: Long,
-        themes: List<String>,
+        maskLo: Long,
+        maskHi: Long,
         minRating: Int,
         maxRating: Int,
         excludeIds: List<String>
@@ -198,7 +276,7 @@ interface PuzzleDao {
 
     /**
      * Unsolved puzzles in the rating range, counted only up to [cap]. Reads at most [cap] entries
-     * of the isSolved/rating index, so it tells cheaply whether the range is sparse.
+     * of the covering index, so it tells cheaply whether the range is sparse.
      */
     @Query(
         """
@@ -211,23 +289,13 @@ interface PuzzleDao {
     )
     suspend fun countUnsolvedInRatingCapped(minRating: Int, maxRating: Int, cap: Int): Int
 
-    /** Theme rows for any of [themes], solved or not, counted only up to [cap]. */
-    @Query(
-        """
-        SELECT COUNT(*) FROM (
-          SELECT 1 FROM puzzle_themes WHERE theme IN (:themes) LIMIT :cap
-        )
-        """
-    )
-    suspend fun countThemeRowsCapped(themes: List<String>, cap: Int): Int
-
     /**
-     * As [findFirstUnsolvedPuzzle], for a sparse rating range: reads the isSolved/rating index
-     * and sorts its few matches, instead of walking rowids past millions of non-matching rows.
+     * As [findFirstUnsolvedPuzzle], for a sparse rating range: reads the covering index and sorts
+     * its few matches, instead of walking rowids past millions of non-matching rows.
      */
     @Query(
         """
-        SELECT * FROM puzzles INDEXED BY index_puzzles_isSolved_rating
+        SELECT * FROM puzzles INDEXED BY index_puzzles_isSolved_rating_themeMaskLo_themeMaskHi
         WHERE isSolved = 0
           AND rating BETWEEN :minRating AND :maxRating
           AND rowid BETWEEN :fromRowId AND :toRowId
@@ -244,51 +312,52 @@ interface PuzzleDao {
         excludeIds: List<String>
     ): PuzzleEntity?
 
-    /** As [findFirstUnsolvedInSparseRating], limited to puzzles with at least one of [themes]. */
+    /**
+     * As [findFirstUnsolvedInSparseRating], filtering themes directly inside the covering index
+     * before fetching any row from `puzzles`.
+     */
     @Query(
         """
-        SELECT * FROM puzzles p INDEXED BY index_puzzles_isSolved_rating
-        WHERE p.isSolved = 0
-          AND p.rating BETWEEN :minRating AND :maxRating
-          AND p.rowid BETWEEN :fromRowId AND :toRowId
-          AND p.id NOT IN (:excludeIds)
-          AND EXISTS (
-            SELECT 1 FROM puzzle_themes pt
-            WHERE pt.puzzleId = p.id AND pt.theme IN (:themes)
-          )
-        ORDER BY p.rowid
+        SELECT * FROM puzzles INDEXED BY index_puzzles_isSolved_rating_themeMaskLo_themeMaskHi
+        WHERE isSolved = 0
+          AND rating BETWEEN :minRating AND :maxRating
+          AND ((themeMaskLo & :maskLo) != 0 OR (themeMaskHi & :maskHi) != 0)
+          AND rowid BETWEEN :fromRowId AND :toRowId
+          AND id NOT IN (:excludeIds)
+        ORDER BY rowid
         LIMIT 1
         """
     )
-    suspend fun findFirstUnsolvedInSparseRatingByThemes(
+    suspend fun findFirstUnsolvedInSparseRatingByThemeMask(
         fromRowId: Long,
         toRowId: Long,
-        themes: List<String>,
+        maskLo: Long,
+        maskHi: Long,
         minRating: Int,
         maxRating: Int,
         excludeIds: List<String>
     ): PuzzleEntity?
 
     /**
-     * As [findFirstUnsolvedPuzzleByThemes], for rare themes: starts from the theme index
-     * (CROSS JOIN keeps SQLite from reordering the join) and looks up each of its few puzzles.
+     * For rare themes (all selected themes have [ThemeDictEntity.isRare] = true): seeks directly
+     * into `rare_puzzle_themes` at `(themeId, fromRowId)` and jumps to `puzzles` by integer rowid.
      */
     @Query(
         """
-        SELECT p.* FROM puzzle_themes pt CROSS JOIN puzzles p ON p.id = pt.puzzleId
-        WHERE pt.theme IN (:themes)
+        SELECT p.* FROM rare_puzzle_themes rt CROSS JOIN puzzles p ON p.rowid = rt.puzzleRowId
+        WHERE rt.themeId IN (:themeIds)
+          AND rt.puzzleRowId BETWEEN :fromRowId AND :toRowId
           AND p.isSolved = 0
           AND p.rating BETWEEN :minRating AND :maxRating
-          AND p.rowid BETWEEN :fromRowId AND :toRowId
           AND p.id NOT IN (:excludeIds)
-        ORDER BY p.rowid
+        ORDER BY rt.puzzleRowId
         LIMIT 1
         """
     )
     suspend fun findFirstUnsolvedWithRareThemes(
         fromRowId: Long,
         toRowId: Long,
-        themes: List<String>,
+        themeIds: List<Int>,
         minRating: Int,
         maxRating: Int,
         excludeIds: List<String>
@@ -313,12 +382,6 @@ interface PuzzleDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPuzzles(puzzles: List<PuzzleEntity>)
 
-    @Query("DELETE FROM puzzle_themes WHERE puzzleId IN (:puzzleIds)")
-    suspend fun deleteThemesFor(puzzleIds: List<String>)
-
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertPuzzleThemes(themes: List<PuzzleThemeEntity>)
-
     @Query("UPDATE puzzles SET isSolved = 1 WHERE id = :puzzleId")
     suspend fun markPuzzleFlagSolved(puzzleId: String)
 
@@ -332,28 +395,15 @@ interface PuzzleDao {
         puzzleIds.chunked(MAX_IDS_PER_STATEMENT).forEach { markSolved(it) }
     }
 
-    /**
-     * Upserts a batch of puzzles, whose isSolved flags the caller has already set from the solved
-     * ledger. [replaceThemes] removes the themes re-imported rows had before; an import into an
-     * empty catalog skips that lookup, since no row has any yet.
-     * Keep batches under 999 rows: older SQLite versions cap a statement at 999 parameters.
-     */
+    /** Upserts a batch of puzzles and any newly assigned theme dictionary entries in one transaction. */
     @Transaction
-    suspend fun insertBatchWithThemes(
+    suspend fun insertBatch(
         puzzles: List<PuzzleEntity>,
-        themes: List<PuzzleThemeEntity>,
-        replaceThemes: Boolean = true
+        newThemeDictEntries: List<ThemeDictEntity> = emptyList()
     ) {
-        if (replaceThemes) deleteThemesFor(puzzles.map { it.id })
+        if (newThemeDictEntries.isNotEmpty()) insertThemeDict(newThemeDictEntries)
         insertPuzzles(puzzles)
-        insertPuzzleThemes(themes)
     }
-
-    @Query(
-        "DELETE FROM puzzle_themes WHERE puzzleId IN " +
-            "(SELECT id FROM puzzles WHERE importId != :currentImportId)"
-    )
-    suspend fun deleteThemesOfOtherImports(currentImportId: Long)
 
     @Query("DELETE FROM puzzles WHERE importId != :currentImportId")
     suspend fun deletePuzzlesOfOtherImports(currentImportId: Long): Int
@@ -363,8 +413,6 @@ interface PuzzleDao {
      * whole archive was imported under [currentImportId]. The solved ledger is untouched.
      */
     @Transaction
-    suspend fun pruneCatalogToImport(currentImportId: Long): Int {
-        deleteThemesOfOtherImports(currentImportId)
-        return deletePuzzlesOfOtherImports(currentImportId)
-    }
+    suspend fun pruneCatalogToImport(currentImportId: Long): Int =
+        deletePuzzlesOfOtherImports(currentImportId)
 }

@@ -141,7 +141,8 @@ class LichessDownloaderTest {
 
         assertEquals(3, imported)
         assertEquals(3, dao.puzzles.size)
-        assertTrue(dao.themes.any { it.puzzleId == "0008Q" && it.theme == "fork" })
+        assertTrue("fork" in dao.puzzles.getValue("0008Q").themeList())
+        assertTrue(dao.themeDict.values.any { it.theme == "fork" && it.isRare })
         assertTrue(progress.all { it.isRunning })
         assertTrue("a download phase was reported", progress.any { !it.isImporting && it.compressedBytesRead > 0 })
         assertEquals(3, progress.last().puzzlesImported)
@@ -166,7 +167,7 @@ class LichessDownloaderTest {
 
         assertEquals("00008 was dropped from the archive", setOf("0000D", "0008Q"), dao.puzzles.keys)
         assertTrue("0000D stays solved", dao.puzzles.getValue("0000D").isSolved)
-        assertTrue("themes of 00008 are gone", dao.themes.none { it.puzzleId == "00008" })
+        assertTrue("rare themes of 00008 are gone", dao.rareThemes.none { it.second == "00008" })
     }
 
     @Test
@@ -302,13 +303,13 @@ class LichessDownloaderTest {
     }
 
     @Test
-    fun `an import into an empty catalog skips removing old themes, a refresh does not`() {
+    fun `an import into an empty catalog skips pruning stale rows, a refresh does not`() {
         publish(*allRows)
         download()
-        assertEquals(0, dao.themeReplacements)
+        assertEquals(0, dao.pruneCalls)
 
         download(isRefresh = true)
-        assertEquals(1, dao.themeReplacements)
+        assertEquals(1, dao.pruneCalls)
     }
 
     @Test

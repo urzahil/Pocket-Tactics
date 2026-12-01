@@ -16,11 +16,11 @@ class ChessEngineTest {
             "00008,r6k/pp2r2p/4Rp1Q/3p4/8/1N1P2R1/PqP2bPP/7K b - - 0 24,f2g3 e6e7 b2b1 b3c1 b1c1 h6c1,1877,76,95,7211,crushing hangingPiece long middlegame,https://lichess.org/787zsVup/black#48,"
         val parsed = LichessCsvParser.parseLine(csvLine)
         assertNotNull(parsed)
-        val (puzzle, themes) = parsed!!
+        val puzzle = parsed!!
 
         assertEquals("00008", puzzle.id)
         assertEquals(1877, puzzle.rating)
-        assertEquals(4, themes.size)
+        assertEquals(4, puzzle.themeList().size)
         // Raw FEN has Black to move -> opponent plays f2g3 -> player is White!
         assertEquals(PieceColor.WHITE, puzzle.playerColor())
 

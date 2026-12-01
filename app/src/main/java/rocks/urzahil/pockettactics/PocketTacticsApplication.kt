@@ -2,13 +2,15 @@ package rocks.urzahil.pockettactics
 
 import android.app.Application
 import android.os.Build
-import android.util.Log
 import android.os.storage.StorageManager
-import rocks.urzahil.pockettactics.data.AppDatabase
+import android.util.Log
+import rocks.urzahil.pockettactics.data.FallbackCatalogDownloader
 import rocks.urzahil.pockettactics.data.LichessDownloader
+import rocks.urzahil.pockettactics.data.PrebuiltCatalogDownloader
 import rocks.urzahil.pockettactics.data.PreferencesStore
 import rocks.urzahil.pockettactics.data.ProgressDatabase
 import rocks.urzahil.pockettactics.data.PuzzleRepository
+import rocks.urzahil.pockettactics.data.RoomCatalogDatabaseHolder
 import rocks.urzahil.pockettactics.data.SolvedLedger
 import java.io.File
 import java.io.IOException
@@ -31,22 +33,33 @@ class PocketTacticsApplication : Application() {
 
     val repository: PuzzleRepository by lazy {
         val progressDao = ProgressDatabase.getInstance(this).progressDao()
+        val solvedLedger = SolvedLedger.of(progressDao)
         // Opening a catalog from before version 5 moves its progress into the progress database.
-        val database = AppDatabase.getInstance(this) { progressDao }
-        val dao = database.puzzleDao()
-        val catalogFile = getDatabasePath(AppDatabase.FILE_NAME)
+        val catalogDb = RoomCatalogDatabaseHolder(this) { progressDao }
+        val archiveDir = File(noBackupFilesDir, "archive")
+        val log: (String) -> Unit = { Log.i("PuzzleImport", it) }
+        val prebuiltDownloader = PrebuiltCatalogDownloader(
+            catalogDb = catalogDb,
+            solvedLedger = solvedLedger,
+            archiveDir = archiveDir,
+            freeSpace = ::allocatableBytes,
+            log = log
+        )
+        val csvFallbackDownloader = LichessDownloader(
+            catalogDb = catalogDb,
+            solvedLedger = solvedLedger,
+            archiveDir = archiveDir,
+            freeSpace = ::allocatableBytes,
+            log = log
+        )
         PuzzleRepository(
-            puzzleDao = dao,
+            catalogDb = catalogDb,
             progressDao = progressDao,
             preferencesStore = PreferencesStore(this),
-            downloader = LichessDownloader(
-                dao,
-                solvedLedger = SolvedLedger.of(progressDao),
-                archiveDir = File(noBackupFilesDir, "archive"),
-                freeSpace = ::allocatableBytes,
-                compactLog = database::checkpointWal,
-                catalogBytes = { catalogFile.length() + File(catalogFile.path + "-wal").length() },
-                log = { Log.i("PuzzleImport", it) }
+            downloader = FallbackCatalogDownloader(
+                primary = prebuiltDownloader,
+                fallback = csvFallbackDownloader,
+                log = log
             )
         )
     }

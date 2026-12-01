@@ -11,18 +11,50 @@ class ThemeRatingCounter {
     // Ratings outside the array, should any appear.
     private val outliers = HashMap<Pair<String, Int>, Int>()
 
-    /** Counts one puzzle under each of [themes], as listed in puzzle_themes, so without repeats. */
-    fun addDistinct(themes: List<PuzzleThemeEntity>, rating: Int) {
-        for (i in themes.indices) count(themes[i].theme, rating)
-    }
-
-    /** Counts one puzzle; a theme listed twice counts once, as in puzzle_themes. */
+    /** Counts one puzzle; a theme listed twice counts once. */
     fun addSpaceSeparated(themes: String, rating: Int) {
-        val list = themes.split(' ')
-        for (i in list.indices) {
-            val theme = list[i]
-            // Lists hold a handful of themes, so a scan beats building a set for each puzzle.
-            if (theme.isNotEmpty() && list.indexOf(theme) == i) count(theme, rating)
+        if (themes.isEmpty()) return
+        val len = themes.length
+        var start = 0
+        var seenCount = 0
+        var firstTheme: String? = null
+        var seenList: ArrayList<String>? = null
+        while (start < len) {
+            while (start < len && themes[start] == ' ') start++
+            if (start >= len) break
+            var end = themes.indexOf(' ', start)
+            if (end < 0) end = len
+            val token = themes.substring(start, end)
+            val isDuplicate = when {
+                seenCount == 0 -> {
+                    firstTheme = token
+                    seenCount = 1
+                    false
+                }
+                seenCount == 1 -> {
+                    if (token == firstTheme) {
+                        true
+                    } else {
+                        seenList = ArrayList<String>(6).apply {
+                            add(firstTheme!!)
+                            add(token)
+                        }
+                        seenCount = 2
+                        false
+                    }
+                }
+                else -> {
+                    val list = seenList!!
+                    if (token in list) {
+                        true
+                    } else {
+                        list.add(token)
+                        false
+                    }
+                }
+            }
+            if (!isDuplicate) count(token, rating)
+            start = end + 1
         }
     }
 
@@ -36,6 +68,20 @@ class ThemeRatingCounter {
 
     private fun countOf(theme: String, rating: Int): Int =
         if (rating in 0 until MAX_RATING) byTheme[theme]?.get(rating) ?: 0 else outliers[theme to rating] ?: 0
+
+    /** Total counted puzzles per theme across all ratings, used to identify rare themes. */
+    fun totalByTheme(): Map<String, Int> {
+        val totals = HashMap<String, Int>(byTheme.size + outliers.size)
+        for ((theme, counts) in byTheme) {
+            var sum = 0
+            for (c in counts) sum += c
+            if (sum > 0) totals[theme] = sum
+        }
+        for ((key, total) in outliers) {
+            if (total > 0) totals[key.first] = (totals[key.first] ?: 0) + total
+        }
+        return totals
+    }
 
     /** The tally as rows, less whatever [minus] counted. */
     fun toEntities(minus: ThemeRatingCounter? = null): List<ThemeRatingCountEntity> = buildList {

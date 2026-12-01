@@ -1,0 +1,91 @@
+name: Build Prebuilt Puzzle Catalog
+
+# Downloads the CC0 Lichess puzzle CSV archive once a month, converts it into a Room-compatible
+# v7 SQLite database (pre-indexed, with theme_rating_counts and rare_puzzle_themes precomputed),
+# compresses it with phone-safe Zstd flags, and publishes it to the rolling `catalog-v7` GitHub
+# Release so the Android app can install the full catalog in ~15-30 seconds instead of ~10 minutes.
+
+on:
+  schedule:
+    - cron: '0 4 1 * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build and verify the catalog without publishing to GitHub Releases'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-catalog-v7
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SCHEMA_VERSION: '7'
+      SCHEMA_PATH: app/schemas/rocks.urzahil.pockettactics.data.AppDatabase/7.json
+      RELEASE_TAG: catalog-v7
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install zstd
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd
+
+      - name: Verify exported Room schema exists
+        run: |
+          if [ ! -f "$SCHEMA_PATH" ]; then
+            echo "::error::Missing $SCHEMA_PATH. Run ./gradlew testDebugUnitTest to export the Room v$SCHEMA_VERSION schema and commit it first."
+            exit 1
+          fi
+
+      - name: Smoke-test catalog builder script
+        run: python3 scripts/build_catalog.py --schema "$SCHEMA_PATH" --smoke-test
+
+      - name: Download Lichess puzzle archive
+        run: |
+          curl --fail --location --retry 5 --retry-delay 10 \
+            -A "PocketTactics-CatalogBuilder/1.0" \
+            -o "$RUNNER_TEMP/lichess_db_puzzle.csv.zst" \
+            https://database.lichess.org/lichess_db_puzzle.csv.zst
+          ls -lh "$RUNNER_TEMP/lichess_db_puzzle.csv.zst"
+
+      - name: Build and compress SQLite catalog
+        run: |
+          python3 scripts/build_catalog.py \
+            --schema "$SCHEMA_PATH" \
+            --input "$RUNNER_TEMP/lichess_db_puzzle.csv.zst" \
+            --output-dir dist \
+            --zstd-level 15
+          rm -f "$RUNNER_TEMP/lichess_db_puzzle.csv.zst"
+          ls -lh dist/
+          cat "dist/catalog_v${SCHEMA_VERSION}.json"
+
+      - name: Publish rolling GitHub Release
+        if: ${{ inputs.dry_run != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          ASSET="dist/pocket_tactics_v${SCHEMA_VERSION}.db.zst"
+          MANIFEST="dist/catalog_v${SCHEMA_VERSION}.json"
+          BUILD_DATE="$(date -u +%Y-%m-%d)"
+          NOTES="Prebuilt SQLite puzzle catalog for Pocket Tactics (schema v${SCHEMA_VERSION}), built on ${BUILD_DATE} from the CC0 [Lichess puzzle database](https://database.lichess.org/#puzzles)."
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$ASSET" "$MANIFEST" --clobber
+            gh release edit "$RELEASE_TAG" --notes "$NOTES" --latest=false
+          else
+            gh release create "$RELEASE_TAG" "$ASSET" "$MANIFEST" \
+              --title "Pocket Tactics Puzzle Catalog (v${SCHEMA_VERSION})" \
+              --notes "$NOTES" \
+              --latest=false
+          fi
