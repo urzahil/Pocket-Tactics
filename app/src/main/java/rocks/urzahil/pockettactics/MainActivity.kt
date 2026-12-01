@@ -122,7 +122,7 @@ fun PocketTacticsApp(viewModel: MainViewModel = viewModel(factory = MainViewMode
         viewModel.selectDestination(AppDestination.PLAY)
     }
 
-    val refreshBadgeVisible = preferences.isRefreshDue() && stats.totalCount > 0
+    val refreshBadgeVisible = preferences.shouldSuggestRefresh() && stats.totalCount > 0
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavRail = maxWidth >= 720.dp

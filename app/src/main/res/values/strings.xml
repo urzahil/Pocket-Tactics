@@ -39,6 +39,8 @@
     <!-- Refresh Banner -->
     <string name="refresh_due_title">Puzzle database is over 30 days old</string>
     <string name="refresh_due_subtitle">Refresh from Lichess for new puzzles. Your solved progress is preserved.</string>
+    <string name="refresh_update_available_title">New puzzle database available</string>
+    <string name="refresh_update_available_subtitle">Update to the latest Lichess catalog. Your solved progress is preserved.</string>
     <string name="action_refresh_now">Refresh</string>
 
     <!-- Topics / Filter Screen -->
@@ -106,6 +108,7 @@
     <string name="last_updated_never">Not downloaded yet</string>
     <string name="source_attribution">Source: database.lichess.org/lichess_db_puzzle.csv.zst (CC0)</string>
     <string name="library_synced">Synced %1$s · Offline ready</string>
+    <string name="library_update_available">Synced %1$s · Update available</string>
     <plurals name="library_refresh_due">
         <item quantity="one">Updated %1$s (%2$d day ago · refresh due)</item>
         <item quantity="other">Updated %1$s (%2$d days ago · refresh due)</item>

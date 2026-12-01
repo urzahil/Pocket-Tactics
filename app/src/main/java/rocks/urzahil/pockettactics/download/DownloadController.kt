@@ -69,9 +69,15 @@ internal fun WorkInfo?.toDownloadProgress(lastRunning: DownloadProgress): Downlo
         )
         WorkInfo.State.SUCCEEDED -> {
             val count = outputData.getInt(PuzzleDownloadWorker.KEY_IMPORTED, 0)
+            val alreadyUpToDate = outputData.getBoolean(PuzzleDownloadWorker.KEY_UP_TO_DATE, false)
             DownloadProgress(
                 puzzlesImported = count,
-                statusText = "Imported %,d puzzles for offline play.".format(count)
+                statusText = if (alreadyUpToDate) {
+                    "Already up to date — %,d puzzles offline.".format(count)
+                } else {
+                    "Imported %,d puzzles for offline play.".format(count)
+                },
+                alreadyUpToDate = alreadyUpToDate
             )
         }
         WorkInfo.State.FAILED -> DownloadProgress(

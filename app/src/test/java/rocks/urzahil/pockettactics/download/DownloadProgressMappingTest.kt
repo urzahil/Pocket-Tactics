@@ -51,7 +51,19 @@ class DownloadProgressMappingTest {
         val done = info(WorkInfo.State.SUCCEEDED, output = workDataOf(PuzzleDownloadWorker.KEY_IMPORTED to 3_000))
             .toDownloadProgress(DownloadProgress())
         assertFalse(done.isRunning)
+        assertFalse(done.alreadyUpToDate)
         assertEquals("Imported 3,000 puzzles for offline play.", done.statusText.replace(' ', ','))
+
+        val upToDate = info(
+            WorkInfo.State.SUCCEEDED,
+            output = workDataOf(
+                PuzzleDownloadWorker.KEY_IMPORTED to 3_000,
+                PuzzleDownloadWorker.KEY_UP_TO_DATE to true
+            )
+        ).toDownloadProgress(DownloadProgress())
+        assertFalse(upToDate.isRunning)
+        assertTrue(upToDate.alreadyUpToDate)
+        assertEquals("Already up to date — 3,000 puzzles offline.", upToDate.statusText.replace(' ', ','))
 
         val failed = info(WorkInfo.State.FAILED, output = workDataOf(PuzzleDownloadWorker.KEY_ERROR to "HTTP 503"))
             .toDownloadProgress(DownloadProgress())

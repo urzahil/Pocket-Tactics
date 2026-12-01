@@ -33,7 +33,9 @@ data class DownloadProgress(
     val statusText: String = "",
     val errorMessage: String? = null,
     /** False while the archive downloads, true while the downloaded archive is imported. */
-    val isImporting: Boolean = false
+    val isImporting: Boolean = false,
+    /** True when a refresh check confirmed the installed catalog is already the latest release. */
+    val alreadyUpToDate: Boolean = false
 ) {
     val fraction: Float?
         get() = when {
@@ -86,6 +88,8 @@ class LichessDownloader(
     private val catalogBytes: () -> Long = { catalogDb.catalogBytes() },
     /** Whether [Throwable] means the database could not grow because storage is full. */
     private val isStorageFull: (Throwable) -> Boolean = { it is SQLiteFullException },
+    /** Called after a direct CSV import succeeds (e.g. to clear stale prebuilt manifest metadata). */
+    private val onCsvImported: suspend () -> Unit = {},
     /** Receives a summary of each completed import, to check the storage estimates against. */
     private val log: (String) -> Unit = {}
 ) : CatalogDownloader {
@@ -286,6 +290,7 @@ class LichessDownloader(
                 }
             }
             deleteArchive()
+            if (importedCount > 0) onCsvImported()
             completed = true
             log(
                 "Imported $importedCount puzzles ($rejectedCount unreadable rows) from a " +

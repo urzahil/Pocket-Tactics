@@ -37,6 +37,8 @@ class PrebuiltCatalogDownloaderTest {
     private var freeBytes = Long.MAX_VALUE
     private var existingCatalogBytes = 0L
     private var replacedFileBytes: ByteArray? = null
+    private var installedSha256 = ""
+    private var lastInstalledManifest: PrebuiltCatalogManifest? = null
 
     private val script = ArrayDeque<(RecordedRequest) -> MockResponse>()
     private var rawDbBytes = "SQLite format 3\u0000fake-catalog-payload".repeat(256).toByteArray()
@@ -88,7 +90,8 @@ class PrebuiltCatalogDownloaderTest {
     private fun publishPrebuilt(
         schemaVersion: Int = AppDatabase.SCHEMA_VERSION,
         shaOverride: String? = null,
-        puzzleCount: Int = 6_100_000
+        puzzleCount: Int = 6_100_000,
+        builtAtEpochMs: Long = 1_750_000_000_000L
     ) {
         compressedDbBytes = ByteArrayOutputStream().also { out ->
             ZstdOutputStream(out).use { it.write(rawDbBytes) }
@@ -102,7 +105,8 @@ class PrebuiltCatalogDownloaderTest {
               "sha256": "$sha",
               "compressedBytes": ${compressedDbBytes.size},
               "uncompressedBytes": ${rawDbBytes.size},
-              "puzzleCount": $puzzleCount
+              "puzzleCount": $puzzleCount,
+              "builtAtEpochMs": $builtAtEpochMs
             }
         """.trimIndent()
     }
@@ -132,7 +136,9 @@ class PrebuiltCatalogDownloaderTest {
         releaseBaseUrl = server.url("/").toString(),
         clock = { now++ },
         retryDelayMs = { 0L },
-        freeSpace = { freeBytes }
+        freeSpace = { freeBytes },
+        installedSha256 = { installedSha256 },
+        onManifestInstalled = { lastInstalledManifest = it }
     )
 
     @Test
@@ -255,5 +261,33 @@ class PrebuiltCatalogDownloaderTest {
 
         assertEquals(6_100_000, count)
         assertArrayEquals(rawDbBytes, replacedFileBytes)
+    }
+
+    @Test
+    fun `fetchLatestManifest returns manifest with build timestamp or null on mismatch or 404`() = runBlocking {
+        val manifest = downloader().fetchLatestManifest()
+        assertEquals(1_750_000_000_000L, manifest?.builtAtEpochMs)
+        assertEquals(sha256(compressedDbBytes), manifest?.sha256)
+
+        publishPrebuilt(schemaVersion = AppDatabase.SCHEMA_VERSION + 1)
+        assertEquals(null, downloader().fetchLatestManifest())
+
+        script += { MockResponse().setResponseCode(404) }
+        assertEquals(null, downloader().fetchLatestManifest())
+    }
+
+    @Test
+    fun `refresh skips downloading archive when installed sha256 already matches latest manifest`() = runBlocking {
+        dao.puzzles["0000D"] = PuzzleEntity("0000D", "fen", "e2e4 e7e5", 1500, "endgame", "")
+        installedSha256 = sha256(compressedDbBytes)
+        val progress = mutableListOf<DownloadProgress>()
+
+        val count = downloader().downloadFullDatabase(isRefresh = true) { progress += it }
+
+        assertEquals(1, count)
+        assertEquals("only the manifest was fetched", 1, server.requestCount)
+        assertEquals("database file was not replaced", null, replacedFileBytes)
+        assertTrue(progress.last().alreadyUpToDate)
+        assertEquals(installedSha256, lastInstalledManifest?.sha256)
     }
 }

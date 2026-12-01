@@ -210,6 +210,7 @@ fun PuzzlePlayScreen(
                 ) {
                     if (showRefreshBanner) {
                         MonthlyRefreshBanner(
+                            hasRemoteUpdate = preferences.hasRemoteCatalogUpdate(),
                             onRefresh = { onStartDownload(true) },
                             onDismiss = onDismissRefreshBanner
                         )
@@ -250,6 +251,7 @@ fun PuzzlePlayScreen(
             ) {
                 if (showRefreshBanner) {
                     MonthlyRefreshBanner(
+                        hasRemoteUpdate = preferences.hasRemoteCatalogUpdate(),
                         onRefresh = { onStartDownload(true) },
                         onDismiss = onDismissRefreshBanner,
                         modifier = Modifier.fillMaxWidth()
@@ -873,6 +875,7 @@ private fun ThemeTagsCard(
 
 @Composable
 private fun MonthlyRefreshBanner(
+    hasRemoteUpdate: Boolean,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
@@ -898,12 +901,18 @@ private fun MonthlyRefreshBanner(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = stringResource(R.string.refresh_due_title),
+                    text = stringResource(
+                        if (hasRemoteUpdate) R.string.refresh_update_available_title
+                        else R.string.refresh_due_title
+                    ),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSecondaryContainer
                 )
                 Text(
-                    text = stringResource(R.string.refresh_due_subtitle),
+                    text = stringResource(
+                        if (hasRemoteUpdate) R.string.refresh_update_available_subtitle
+                        else R.string.refresh_due_subtitle
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
                 )
