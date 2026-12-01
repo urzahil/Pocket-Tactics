@@ -15,7 +15,7 @@ An offline chess tactics trainer for Android. Pocket Tactics downloads the open 
   - Once a puzzle is over, the board is free: try sidelines for either side from any move, then go back to the solution. Links open the puzzle and its source game on Lichess.
 - **Filters.** Pick a rating range, or **My level** (±200 around your rating, following it as it changes), and combine any of the Lichess tactical themes (fork, pin, back-rank mate, mate in 2, …).
 - **Rating and stats**
-  - An Elo-style puzzle rating (starts at 1500, K = 32). A puzzle counts as a win only if you solve it with no mistakes and no hint. As on Lichess, the first mistake or hint (or revealing the solution) rates it as a loss right away, so closing the app cannot dodge it.
+  - An Elo-style puzzle rating (starts at 1500, K = 32). A puzzle counts as a win only if you solve it with no mistakes and no hint. As on Lichess, the first mistake or hint (or revealing the solution) rates it as a loss right away.
   - A rating-over-time chart, peak rating, current and best streak, accuracy per theme, and a list of recent puzzles; tap one to play it again (unrated).
 - **Monthly refresh reminder.** Once the local catalog is more than 30 days old, the app suggests a refresh.
 - **Board palettes:** Walnut Wood, Tournament Green and Slate Stone.
