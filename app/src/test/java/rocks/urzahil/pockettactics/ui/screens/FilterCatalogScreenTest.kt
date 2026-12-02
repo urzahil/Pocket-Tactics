@@ -54,9 +54,24 @@ class FilterCatalogScreenTest {
         assertEquals(Draft(1000, 2000, emptySet()), drafts.last())
         compose.onNodeWithTag("apply_filter_play_button").assertIsNotEnabled()
 
-        compose.onNodeWithTag("theme_chip_fork").performScrollTo().performClick()
+        compose.onNodeWithTag("themes_dropdown").performScrollTo().performClick()
+        compose.onNodeWithTag("theme_option_fork").performClick()
         compose.waitForIdle()
         assertEquals(Draft(1000, 2000, setOf("fork")), drafts.last())
+
+        // Dropdown stays open so multiple themes can be chosen in one pass.
+        compose.onNodeWithTag("theme_option_pin").performClick()
+        compose.waitForIdle()
+        assertEquals(Draft(1000, 2000, setOf("fork", "pin")), drafts.last())
+
+        // Clicking a selected option unselects it.
+        compose.onNodeWithTag("theme_option_pin").performClick()
+        compose.waitForIdle()
+        assertEquals(Draft(1000, 2000, setOf("fork")), drafts.last())
+
+        // Close dropdown before clicking Play Filtered.
+        compose.onNodeWithTag("themes_dropdown").performClick()
+        compose.waitForIdle()
 
         count = 12
         compose.onNodeWithTag("apply_filter_play_button").assertIsEnabled().performClick()
@@ -118,7 +133,7 @@ class FilterCatalogScreenTest {
             }
         }
 
-        compose.onNodeWithTag("theme_chip_smotheredMate").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithTag("selected_theme_chip_smotheredMate").performScrollTo().assertIsDisplayed().performClick()
         compose.waitForIdle()
         assertEquals(emptySet<String>(), saved.last().themes)
     }
@@ -147,5 +162,40 @@ class FilterCatalogScreenTest {
         assertEquals(Draft(1000, 2000, emptySet()) to true, saved.last())
         assertEquals("the count follows the window around 1730", Draft(1500, 1950, emptySet()), drafts.last())
         compose.onNodeWithText("1500 – 1950").assertIsDisplayed()
+
+        // Clicking My level again unselects it and reverts to All.
+        compose.onNodeWithTag("rating_preset_my_level").performClick()
+        compose.waitForIdle()
+
+        assertEquals(Draft(RatingFilter.NO_MIN, RatingFilter.NO_MAX, emptySet()) to false, saved.last())
+        compose.onNodeWithText("All ratings").assertIsDisplayed()
+    }
+
+    @Test
+    fun `clicking a selected rating preset again reverts to All`() {
+        val saved = mutableListOf<Draft>()
+        compose.setContent {
+            PocketTacticsTheme {
+                FilterCatalogScreen(
+                    preferences = UserPreferences(),
+                    ratingBounds = RatingBounds(350, 3350),
+                    themeCounts = emptyList(),
+                    matchingUnsolvedCount = 5,
+                    themeCountsLoading = false,
+                    onDraftChanged = { _, _, _ -> },
+                    onUpdateFilters = { min, max, themes, _, _ -> saved += Draft(min, max, themes) }
+                )
+            }
+        }
+
+        compose.onNodeWithText("1200–1700").performClick()
+        compose.waitForIdle()
+        assertEquals(Draft(1200, 1700, emptySet()), saved.last())
+        compose.onNodeWithText("1200 – 1700").assertIsDisplayed()
+
+        compose.onNodeWithText("1200–1700").performClick()
+        compose.waitForIdle()
+        assertEquals(Draft(RatingFilter.NO_MIN, RatingFilter.NO_MAX, emptySet()), saved.last())
+        compose.onNodeWithText("All ratings").assertIsDisplayed()
     }
 }

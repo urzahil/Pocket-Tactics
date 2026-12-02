@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -18,13 +19,23 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -83,7 +94,7 @@ internal fun themeChips(themeCounts: List<ThemeCount>, selectedThemes: Set<Strin
     return missing + themeCounts
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun FilterCatalogScreen(
     preferences: UserPreferences,
@@ -251,9 +262,15 @@ fun FilterCatalogScreen(
                     FilterChip(
                         selected = matchMyRating,
                         onClick = {
-                            matchMyRating = true
-                            sliderRange = sliderRangeFor(myLevelMin, myLevelMax)
-                            onUpdateFilters(preferences.minRating, preferences.maxRating, selectedThemes, false, true)
+                            if (matchMyRating) {
+                                matchMyRating = false
+                                sliderRange = sliderRangeFor(RatingFilter.NO_MIN, RatingFilter.NO_MAX)
+                                onUpdateFilters(RatingFilter.NO_MIN, RatingFilter.NO_MAX, selectedThemes, false, false)
+                            } else {
+                                matchMyRating = true
+                                sliderRange = sliderRangeFor(myLevelMin, myLevelMax)
+                                onUpdateFilters(preferences.minRating, preferences.maxRating, selectedThemes, false, true)
+                            }
                         },
                         label = { Text(stringResource(R.string.rating_preset_my_level, RatingFilter.MATCH_WINDOW)) },
                         modifier = Modifier.testTag("rating_preset_my_level")
@@ -263,9 +280,11 @@ fun FilterCatalogScreen(
                         FilterChip(
                             selected = isSelected,
                             onClick = {
+                                val targetMin = if (isSelected) RatingFilter.NO_MIN else preset.min
+                                val targetMax = if (isSelected) RatingFilter.NO_MAX else preset.max
                                 matchMyRating = false
-                                sliderRange = sliderRangeFor(preset.min, preset.max)
-                                onUpdateFilters(preset.min, preset.max, selectedThemes, false, false)
+                                sliderRange = sliderRangeFor(targetMin, targetMax)
+                                onUpdateFilters(targetMin, targetMax, selectedThemes, false, false)
                             },
                             label = { Text(preset.labelRes?.let { stringResource(it) } ?: preset.label) }
                         )
@@ -364,56 +383,116 @@ fun FilterCatalogScreen(
                         )
                     }
                 } else if (chips.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    var themesDropdownExpanded by remember { mutableStateOf(false) }
+                    val selectedItems = chips.filter { it.theme in selectedThemes }
+                    val dropdownText = if (selectedItems.isEmpty()) {
+                        stringResource(R.string.all_themes)
+                    } else {
+                        selectedItems.joinToString(", ") { ThemeFormatter.format(it.theme) }
+                    }
+
+                    ExposedDropdownMenuBox(
+                        expanded = themesDropdownExpanded,
+                        onExpandedChange = { themesDropdownExpanded = it },
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        FilterChip(
-                            selected = selectedThemes.isEmpty(),
-                            onClick = {
-                                selectedThemes = emptySet()
-                                save(emptySet(), play = false)
+                        OutlinedTextField(
+                            value = dropdownText,
+                            onValueChange = {},
+                            readOnly = true,
+                            singleLine = true,
+                            trailingIcon = {
+                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = themesDropdownExpanded)
                             },
-                            leadingIcon = if (selectedThemes.isEmpty()) {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            } else null,
-                            label = { Text(stringResource(R.string.all_themes)) },
-                            modifier = Modifier.testTag("theme_chip_all")
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(),
+                            modifier = Modifier
+                                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                                .fillMaxWidth()
+                                .testTag("themes_dropdown")
                         )
 
-                        chips.forEach { tc ->
-                            val isSelected = tc.theme in selectedThemes
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = {
-                                    val next = if (isSelected) {
-                                        selectedThemes - tc.theme
-                                    } else {
-                                        selectedThemes + tc.theme
-                                    }
-                                    selectedThemes = next
-                                    save(next, play = false)
+                        DropdownMenu(
+                            expanded = themesDropdownExpanded,
+                            onDismissRequest = { themesDropdownExpanded = false },
+                            modifier = Modifier
+                                .exposedDropdownSize()
+                                .heightIn(max = 360.dp)
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.all_themes)) },
+                                leadingIcon = {
+                                    Checkbox(
+                                        checked = selectedThemes.isEmpty(),
+                                        onCheckedChange = null
+                                    )
                                 },
-                                leadingIcon = if (isSelected) {
-                                    {
+                                onClick = {
+                                    selectedThemes = emptySet()
+                                    save(emptySet(), play = false)
+                                },
+                                modifier = Modifier.testTag("theme_option_all")
+                            )
+                            HorizontalDivider()
+                            chips.forEach { tc ->
+                                val isSelected = tc.theme in selectedThemes
+                                DropdownMenuItem(
+                                    text = { Text(ThemeFormatter.format(tc.theme)) },
+                                    leadingIcon = {
+                                        Checkbox(
+                                            checked = isSelected,
+                                            onCheckedChange = null
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        Text(
+                                            text = tc.unsolvedCount.toString(),
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    onClick = {
+                                        val next = if (isSelected) {
+                                            selectedThemes - tc.theme
+                                        } else {
+                                            selectedThemes + tc.theme
+                                        }
+                                        selectedThemes = next
+                                        save(next, play = false)
+                                    },
+                                    modifier = Modifier.testTag("theme_option_${tc.theme}")
+                                )
+                            }
+                        }
+                    }
+
+                    if (selectedItems.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            selectedItems.forEach { tc ->
+                                InputChip(
+                                    selected = true,
+                                    onClick = {
+                                        val next = selectedThemes - tc.theme
+                                        selectedThemes = next
+                                        save(next, play = false)
+                                    },
+                                    label = {
+                                        Text("${ThemeFormatter.format(tc.theme)} (${tc.unsolvedCount})")
+                                    },
+                                    trailingIcon = {
                                         Icon(
-                                            imageVector = Icons.Default.Check,
+                                            imageVector = Icons.Default.Close,
                                             contentDescription = null,
                                             modifier = Modifier.size(16.dp)
                                         )
-                                    }
-                                } else null,
-                                label = {
-                                    Text("${ThemeFormatter.format(tc.theme)} (${tc.unsolvedCount})")
-                                },
-                                modifier = Modifier.testTag("theme_chip_${tc.theme}")
-                            )
+                                    },
+                                    modifier = Modifier.testTag("selected_theme_chip_${tc.theme}")
+                                )
+                            }
                         }
                     }
                 }
