@@ -52,7 +52,7 @@ class DownloadProgressMappingTest {
             .toDownloadProgress(DownloadProgress())
         assertFalse(done.isRunning)
         assertFalse(done.alreadyUpToDate)
-        assertEquals("Imported 3,000 puzzles for offline play.", done.statusText.replace(' ', ','))
+        assertEquals("Imported puzzles.", done.statusText)
 
         val upToDate = info(
             WorkInfo.State.SUCCEEDED,
@@ -63,7 +63,7 @@ class DownloadProgressMappingTest {
         ).toDownloadProgress(DownloadProgress())
         assertFalse(upToDate.isRunning)
         assertTrue(upToDate.alreadyUpToDate)
-        assertEquals("Already up to date — 3,000 puzzles offline.", upToDate.statusText.replace(' ', ','))
+        assertEquals("Already up to date.", upToDate.statusText)
 
         val failed = info(WorkInfo.State.FAILED, output = workDataOf(PuzzleDownloadWorker.KEY_ERROR to "HTTP 503"))
             .toDownloadProgress(DownloadProgress())
