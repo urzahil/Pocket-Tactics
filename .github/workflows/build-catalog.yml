@@ -7,7 +7,7 @@ name: Build Prebuilt Puzzle Catalog
 
 on:
   schedule:
-    - cron: '0 4 1 * *'
+    - cron: '0 4 3 * *'
   workflow_dispatch:
     inputs:
       dry_run:
