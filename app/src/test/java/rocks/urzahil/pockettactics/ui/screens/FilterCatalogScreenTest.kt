@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -101,6 +102,49 @@ class FilterCatalogScreenTest {
 
         assertEquals(Draft(RatingFilter.NO_MIN, RatingFilter.NO_MAX, emptySet()), saved.last())
         compose.onNodeWithText("All ratings").assertIsDisplayed()
+    }
+
+    @Test
+    fun `choosing All themes clears the selected themes`() {
+        val saved = mutableListOf<Draft>()
+        compose.setContent {
+            PocketTacticsTheme {
+                FilterCatalogScreen(
+                    preferences = UserPreferences(selectedThemes = setOf("fork", "pin")),
+                    ratingBounds = RatingBounds(350, 3350),
+                    themeCounts = listOf(ThemeCount("fork", 12), ThemeCount("pin", 4)),
+                    matchingUnsolvedCount = 5,
+                    themeCountsLoading = false,
+                    onDraftChanged = { _, _, _ -> },
+                    onUpdateFilters = { min, max, themes, _, _ -> saved += Draft(min, max, themes) }
+                )
+            }
+        }
+
+        compose.onNodeWithTag("themes_dropdown").performScrollTo().performClick()
+        compose.onNodeWithTag("theme_option_all").performClick()
+        compose.waitForIdle()
+        assertEquals(emptySet<String>(), saved.last().themes)
+    }
+
+    @Test
+    fun `selected theme chip exposes a remove description`() {
+        compose.setContent {
+            PocketTacticsTheme {
+                FilterCatalogScreen(
+                    preferences = UserPreferences(selectedThemes = setOf("fork")),
+                    ratingBounds = RatingBounds(350, 3350),
+                    themeCounts = listOf(ThemeCount("fork", 12)),
+                    matchingUnsolvedCount = 5,
+                    themeCountsLoading = false,
+                    onDraftChanged = { _, _, _ -> },
+                    onUpdateFilters = { _, _, _, _, _ -> }
+                )
+            }
+        }
+
+        compose.onNodeWithContentDescription("Remove theme filter", useUnmergedTree = true)
+            .performScrollTo().assertIsDisplayed()
     }
 
     @Test
