@@ -49,6 +49,7 @@
     <string name="themes_section_title">Tactical Themes</string>
     <string name="themes_multiselect_hint">Select one or more themes to combine them</string>
     <string name="all_themes">All Themes</string>
+    <string name="remove_theme_filter">Remove theme filter</string>
     <string name="clear_themes">Clear</string>
     <string name="apply_and_play">Play Filtered</string>
     <string name="rating_preset_all">All</string>

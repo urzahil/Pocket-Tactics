@@ -486,7 +486,7 @@ fun FilterCatalogScreen(
                                     trailingIcon = {
                                         Icon(
                                             imageVector = Icons.Default.Close,
-                                            contentDescription = null,
+                                            contentDescription = stringResource(R.string.remove_theme_filter),
                                             modifier = Modifier.size(16.dp)
                                         )
                                     },
