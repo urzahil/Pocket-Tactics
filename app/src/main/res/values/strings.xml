@@ -94,8 +94,8 @@
     <!-- Library / Sync Screen -->
     <string name="library_title">Offline Library</string>
     <string name="onboarding_title">Offline Chess Tactics</string>
-    <string name="onboarding_subtitle">Streams the full open Lichess puzzle database directly into local Room storage. Once downloaded, play completely offline — zero internet required.</string>
-    <string name="action_download_puzzles">Download Full Lichess DB</string>
+    <string name="onboarding_subtitle">Downloads the full Lichess puzzle database to local storage. Once downloaded, play completely offline — zero internet required.</string>
+    <string name="action_download_puzzles">Download Full Database</string>
     <string name="action_refresh_database">Refresh Full Database</string>
     <string name="action_stop_download">Stop &amp; Keep Imported</string>
     <string name="stat_unsolved">Unsolved</string>
@@ -114,7 +114,7 @@
         <item quantity="other">Updated %1$s (%2$d days ago · refresh due)</item>
     </plurals>
     <string name="library_source_title">Lichess Open Puzzle Database</string>
-    <string name="library_source_body">Downloads and decompresses the full Lichess puzzle archive directly into your local Room database. Solved puzzles and rating history are permanently preserved across monthly refreshes.</string>
+    <string name="library_source_body">Downloads the full Lichess puzzle database to local storage. Solved puzzles and rating history are preserved.</string>
     <string name="play_options_title">Play Options</string>
     <string name="setting_hide_themes">Hide themes until solved</string>
     <string name="setting_hide_themes_body">Theme tags like “Fork” give the idea away. Keep them hidden while you solve.</string>
