@@ -73,9 +73,9 @@ internal fun WorkInfo?.toDownloadProgress(lastRunning: DownloadProgress): Downlo
             DownloadProgress(
                 puzzlesImported = count,
                 statusText = if (alreadyUpToDate) {
-                    "Already up to date — %,d puzzles offline.".format(count)
+                    "Already up to date."
                 } else {
-                    "Imported %,d puzzles for offline play.".format(count)
+                    "Imported puzzles."
                 },
                 alreadyUpToDate = alreadyUpToDate
             )
