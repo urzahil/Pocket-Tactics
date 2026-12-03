@@ -7,7 +7,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -50,6 +53,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -528,6 +533,7 @@ private fun PuzzleStatusBanner(
 internal fun moveNumberPrefix(board: BoardState): String =
     if (board.activeColor == PieceColor.WHITE) "${board.fullMoveNumber}. " else "${board.fullMoveNumber}... "
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MoveHistoryStrip(
     activePuzzle: ActivePuzzleState,
@@ -536,6 +542,11 @@ private fun MoveHistoryStrip(
     onJumpToPly: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val activeChip = remember { BringIntoViewRequester() }
+    // Keep the highlighted move visible as moves are added or the user steps through them.
+    LaunchedEffect(activePuzzle.viewPlyIndex, activePuzzle.moveHistorySan.size) {
+        activeChip.bringIntoView()
+    }
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(14.dp),
@@ -580,6 +591,7 @@ private fun MoveHistoryStrip(
                         val prefix = activePuzzle.boardHistory.getOrNull(idx)?.let(::moveNumberPrefix).orEmpty()
                         Surface(
                             onClick = { onJumpToPly(ply) },
+                            modifier = if (isActivePly) Modifier.bringIntoViewRequester(activeChip) else Modifier,
                             shape = RoundedCornerShape(8.dp),
                             color = if (isActivePly) {
                                 MaterialTheme.colorScheme.primaryContainer
